@@ -111,7 +111,7 @@ const queueState: QueueState = {
   activePilotName: null,
   timeRemainingSec: 30,
   slotDurationSec: 30,
-  maxSpeedPercent: 100,
+  maxSpeedPercent: 55,
   safeMode: true,
   queue: [],
 };
@@ -302,7 +302,7 @@ async function startServer() {
     if (typeof slotDurationSec === 'number' && slotDurationSec >= 15 && slotDurationSec <= 180) {
       queueState.slotDurationSec = slotDurationSec;
     }
-    if (typeof maxSpeedPercent === 'number' && [40, 75, 100].includes(maxSpeedPercent)) {
+    if (typeof maxSpeedPercent === 'number' && [40, 55, 75, 100].includes(maxSpeedPercent)) {
       queueState.maxSpeedPercent = maxSpeedPercent;
     }
     if (typeof safeMode === 'boolean') {
@@ -568,16 +568,20 @@ async function startServer() {
   });
 
   // Vite middleware in dev or static serving in production
+  let viteInstance: { close: () => Promise<void> } | null = null;
   if (!isProd) {
-    const vitePromise = import('vite').then(({ createServer: createViteServer }) =>
-      createViteServer({
+    const vitePromise = import('vite').then(async ({ createServer: createViteServer }) => {
+      const vite = await createViteServer({
         server: {
           middlewareMode: true,
           hmr: process.env.DISABLE_HMR === 'true' ? false : undefined,
+          ws: process.env.DISABLE_HMR === 'true' ? false : undefined,
         },
         appType: 'spa',
-      })
-    );
+      });
+      viteInstance = vite;
+      return vite;
+    });
 
     vitePromise.catch((err) => {
       console.error('Vite initialization error:', err);
@@ -607,6 +611,23 @@ async function startServer() {
       resolve();
     });
   });
+
+  const shutdown = async () => {
+    try {
+      wss.close();
+      server.close();
+      if (viteInstance) {
+        await viteInstance.close();
+      }
+    } catch {
+      // ignore cleanup errors
+    } finally {
+      process.exit(0);
+    }
+  };
+
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
 }
 
 startServer().catch((err) => {

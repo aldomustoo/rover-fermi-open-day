@@ -44,7 +44,7 @@ export default function App() {
     activePilotName: null,
     timeRemainingSec: 30,
     slotDurationSec: 30,
-    maxSpeedPercent: 100,
+    maxSpeedPercent: 55,
     safeMode: true,
     queue: [],
   });
@@ -433,7 +433,7 @@ export default function App() {
             <div className="bg-slate-950/70 rounded-xl px-3 py-2 border border-slate-800 flex items-center justify-between text-xs font-mono">
               <span className="text-slate-400">Limitatore Velocità:</span>
               <span className="text-cyan-400 font-bold">
-                {queueState.maxSpeedPercent}% ({queueState.maxSpeedPercent <= 40 ? 'Sicura Open Day' : 'Normale'})
+                {queueState.maxSpeedPercent}% ({queueState.maxSpeedPercent <= 55 ? 'Sicura Open Day' : 'Normale'})
               </span>
             </div>
           </div>

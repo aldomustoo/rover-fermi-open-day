@@ -39,15 +39,28 @@ export const TouchJoystick: React.FC<TouchJoystickProps> = ({
 
       // Convert to normalized coordinates:
       // x: -1 (full left) to +1 (full right)
-      // y: +1 (full forward) to -1 (full reverse) -> note screen Y is inverted
+      // y: +1 (full forward) to -1 (full reverse) -> screen Y is inverted
       const normX = dx / maxRadius;
       const normY = -dy / maxRadius;
+      const normDist = Math.min(1, Math.hypot(normX, normY));
 
-      // Differential Drive equation (tank steering for L298N):
-      // Left = Forward + Turn
-      // Right = Forward - Turn
-      let left = normY + normX * 0.85;
-      let right = normY - normX * 0.85;
+      // Deadzone centrale (8%) per evitare micro-scatti vicino allo zero
+      const deadzone = 0.08;
+      if (normDist < deadzone) {
+        onDriveCommand(0, 0);
+        return;
+      }
+
+      // Curva progressiva (expo) per partire piano e avere precisione alle basse velocità
+      const scaledMag = (normDist - deadzone) / (1 - deadzone);
+      const curvedMag = 0.25 * scaledMag + 0.75 * Math.pow(scaledMag, 2.2);
+      const smoothX = (normX / normDist) * curvedMag;
+      const smoothY = (normY / normDist) * curvedMag;
+
+      // Sterzata morbida (0.62) per evitare rotazioni brusche
+      const turnGain = 0.62;
+      let left = smoothY + smoothX * turnGain;
+      let right = smoothY - smoothX * turnGain;
 
       // Normalize if exceeding 1.0
       const maxVal = Math.max(Math.abs(left), Math.abs(right));

@@ -351,9 +351,10 @@ export const TeacherSettingsModal: React.FC<TeacherSettingsModalProps> = ({
                 <Shield className="w-3.5 h-3.5 text-emerald-400" />
                 Limitatore Velocità Motori L298N (Sicurezza Open Day):
               </label>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {[
-                  { val: 40, label: '40% Sicura' },
+                  { val: 40, label: '40% Molto Lenta' },
+                  { val: 55, label: '55% Consigliata' },
                   { val: 75, label: '75% Standard' },
                   { val: 100, label: '100% Massima' },
                 ].map((item) => (

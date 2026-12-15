@@ -32,13 +32,13 @@ export const DirectionalPad: React.FC<DirectionalPadProps> = ({
         onDriveCommand(100, 100);
         break;
       case 'backward':
-        onDriveCommand(-90, -90);
+        onDriveCommand(-85, -85);
         break;
       case 'left':
-        onDriveCommand(-85, 85); // Spin in place left
+        onDriveCommand(-70, 70); // Spin in place left (controllato)
         break;
       case 'right':
-        onDriveCommand(85, -85); // Spin in place right
+        onDriveCommand(70, -70); // Spin in place right (controllato)
         break;
     }
   };

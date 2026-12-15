@@ -97,6 +97,7 @@ class L298NMotorDriver:
         invert_right=True,
         swap_motors=True,
         min_pwm_percent=0,
+        ramp_rate=110.0,
     ):
         self.ena_pin = ena
         self.in1_pin = in1
@@ -109,9 +110,15 @@ class L298NMotorDriver:
         self.invert_right = invert_right
         self.swap_motors = swap_motors
         self.min_pwm_percent = max(0, min(100, int(min_pwm_percent)))
+        self.ramp_rate = max(20.0, min(1000.0, float(ramp_rate)))  # %/sec in accelerazione (partenza dolce)
+        self.decel_rate = 380.0  # %/sec in frenata/rilascio (arresto pronto)
         self.last_command_time = time.time()
         self.watchdog_timeout = 0.70  # 700ms senza comandi/keepalive = STOP immediato
         self.is_stopped = True
+        self.target_left = 0.0
+        self.target_right = 0.0
+        self.current_left = 0.0
+        self.current_right = 0.0
         self.last_logged = (0, 0)
         self._lock = threading.Lock()
 
@@ -120,7 +127,8 @@ class L298NMotorDriver:
                 f"Inizializzazione GPIO L298N ({type(Device.pin_factory).__name__}): "
                 f"ENA={ena}, IN1={in1}, IN2={in2} | ENB={enb}, IN3={in3}, IN4={in4} "
                 f"({'PWM ' + str(pwm_freq) + 'Hz' if use_pwm else 'DIGITALE ON/OFF'}) | "
-                f"invert_left={invert_left}, invert_right={invert_right}, swap_motors={swap_motors}, min_pwm={self.min_pwm_percent}%"
+                f"invert_left={invert_left}, invert_right={invert_right}, swap_motors={swap_motors}, "
+                f"min_pwm={self.min_pwm_percent}%, soft_start={self.ramp_rate:.0f}%/s"
             )
             opened = []
             try:
@@ -159,11 +167,11 @@ class L298NMotorDriver:
             self.pwm_left = None
 
         self.running = True
-        self.watchdog_thread = threading.Thread(target=self._watchdog_loop, daemon=True)
+        self.watchdog_thread = threading.Thread(target=self._control_loop, daemon=True)
         self.watchdog_thread.start()
 
-    def _calc_duty(self, speed_abs: int):
-        if speed_abs <= 0:
+    def _calc_duty(self, speed_abs: float):
+        if speed_abs <= 0.5:
             return 0.0 if self.use_pwm else 0
         if not self.use_pwm or self.min_pwm_percent >= 100:
             return 1.0 if self.use_pwm else 1
@@ -171,6 +179,58 @@ class L298NMotorDriver:
             effective = self.min_pwm_percent + (speed_abs / 100.0) * (100 - self.min_pwm_percent)
             return min(1.0, effective / 100.0)
         return min(1.0, speed_abs / 100.0)
+
+    def _step_ramp(self, current: float, target: float, dt: float) -> float:
+        diff = target - current
+        if abs(diff) < 0.5:
+            return target
+        # Se stiamo frenando verso 0 o invertendo marcia, decelera rapidamente prima di riaccelerare
+        is_braking = (abs(target) < abs(current)) or (current * target < 0)
+        rate = self.decel_rate if is_braking else self.ramp_rate
+        step = rate * dt
+        if abs(diff) <= step:
+            return target
+        return current + (step if diff > 0 else -step)
+
+    def _apply_hw_outputs(self):
+        if not self.pwm_left:
+            return
+
+        hw_left = -self.current_left if self.invert_left else self.current_left
+        hw_right = -self.current_right if self.invert_right else self.current_right
+        if self.swap_motors:
+            hw_left, hw_right = hw_right, hw_left
+
+        try:
+            # Motore Sinistro
+            if hw_left > 0.5:
+                self.dir_left1.on()
+                self.dir_left2.off()
+                self.pwm_left.value = self._calc_duty(abs(hw_left))
+            elif hw_left < -0.5:
+                self.dir_left1.off()
+                self.dir_left2.on()
+                self.pwm_left.value = self._calc_duty(abs(hw_left))
+            else:
+                self.dir_left1.off()
+                self.dir_left2.off()
+                self.pwm_left.value = 0 if not self.use_pwm else 0.0
+
+            # Motore Destro
+            if hw_right > 0.5:
+                self.dir_right1.on()
+                self.dir_right2.off()
+                self.pwm_right.value = self._calc_duty(abs(hw_right))
+            elif hw_right < -0.5:
+                self.dir_right1.off()
+                self.dir_right2.on()
+                self.pwm_right.value = self._calc_duty(abs(hw_right))
+            else:
+                self.dir_right1.off()
+                self.dir_right2.off()
+                self.pwm_right.value = 0 if not self.use_pwm else 0.0
+        except Exception as err:
+            logging.error(f"Errore comando motori: {err}")
 
     def set_calibration(self, invert_left=None, invert_right=None, swap_motors=None, min_pwm_percent=None):
         with self._lock:
@@ -182,78 +242,73 @@ class L298NMotorDriver:
                 self.swap_motors = swap_motors
             if min_pwm_percent is not None:
                 self.min_pwm_percent = max(0, min(100, int(min_pwm_percent)))
+            self._apply_hw_outputs()
             logging.info(
                 f"[CALIBRATION] Aggiornata live -> invert_left={self.invert_left}, "
                 f"invert_right={self.invert_right}, swap_motors={self.swap_motors}, min_pwm={self.min_pwm_percent}%"
             )
 
-    def set_motors(self, left_speed: int, right_speed: int):
+    def set_motors(self, left_speed: int, right_speed: int, immediate: bool = False):
         """
         left_speed e right_speed: da -100 (retro max) a +100 (avanti max). 0 = stop.
+        Con immediate=False applica una rampa progressiva (partenza dolce).
         """
         with self._lock:
             self.last_command_time = time.time()
             left_speed = max(-100, min(100, int(left_speed)))
             right_speed = max(-100, min(100, int(right_speed)))
-            self.is_stopped = (left_speed == 0 and right_speed == 0)
+            self.target_left = float(left_speed)
+            self.target_right = float(right_speed)
+            self.is_stopped = (left_speed == 0 and right_speed == 0 and abs(self.current_left) < 0.5 and abs(self.current_right) < 0.5)
 
             if (left_speed, right_speed) != self.last_logged:
                 self.last_logged = (left_speed, right_speed)
-                logging.info(f"[DRIVE] Motori -> SX={left_speed}% | DX={right_speed}%")
+                logging.info(f"[DRIVE] Target Motori -> SX={left_speed}% | DX={right_speed}%")
 
-            if not self.pwm_left:
-                return
+            if immediate:
+                self.current_left = float(left_speed)
+                self.current_right = float(right_speed)
+                self.is_stopped = (left_speed == 0 and right_speed == 0)
+                self._apply_hw_outputs()
 
-            hw_left = -left_speed if self.invert_left else left_speed
-            hw_right = -right_speed if self.invert_right else right_speed
-            if self.swap_motors:
-                hw_left, hw_right = hw_right, hw_left
+    def stop(self, immediate: bool = True):
+        if not self.is_stopped or self.target_left != 0 or self.target_right != 0:
+            self.set_motors(0, 0, immediate=immediate)
 
-            try:
-                # Motore Sinistro
-                if hw_left > 0:
-                    self.dir_left1.on()
-                    self.dir_left2.off()
-                    self.pwm_left.value = self._calc_duty(abs(hw_left))
-                elif hw_left < 0:
-                    self.dir_left1.off()
-                    self.dir_left2.on()
-                    self.pwm_left.value = self._calc_duty(abs(hw_left))
-                else:
-                    self.dir_left1.off()
-                    self.dir_left2.off()
-                    self.pwm_left.value = 0 if not self.use_pwm else 0.0
-
-                # Motore Destro
-                if hw_right > 0:
-                    self.dir_right1.on()
-                    self.dir_right2.off()
-                    self.pwm_right.value = self._calc_duty(abs(hw_right))
-                elif hw_right < 0:
-                    self.dir_right1.off()
-                    self.dir_right2.on()
-                    self.pwm_right.value = self._calc_duty(abs(hw_right))
-                else:
-                    self.dir_right1.off()
-                    self.dir_right2.off()
-                    self.pwm_right.value = 0 if not self.use_pwm else 0.0
-            except Exception as err:
-                logging.error(f"Errore comando motori: {err}")
-
-    def stop(self):
-        if not self.is_stopped:
-            self.set_motors(0, 0)
-
-    def _watchdog_loop(self):
+    def _control_loop(self):
+        tick_sec = 0.03
+        last_tick = time.time()
         while self.running:
-            time.sleep(0.08)
-            if not self.is_stopped and (time.time() - self.last_command_time) > self.watchdog_timeout:
-                logging.debug("Watchdog timeout: arresto motori per sicurezza.")
-                self.stop()
+            time.sleep(tick_sec)
+            now = time.time()
+            dt = min(0.1, max(0.01, now - last_tick))
+            last_tick = now
+            with self._lock:
+                # Watchdog fail-safe
+                if (self.target_left != 0 or self.target_right != 0 or abs(self.current_left) > 0.5 or abs(self.current_right) > 0.5):
+                    if (now - self.last_command_time) > self.watchdog_timeout:
+                        logging.debug("Watchdog timeout: arresto motori per sicurezza.")
+                        self.target_left = 0.0
+                        self.target_right = 0.0
+                        self.current_left = 0.0
+                        self.current_right = 0.0
+                        self.last_logged = (0, 0)
+                        self.is_stopped = True
+                        self._apply_hw_outputs()
+                        continue
+
+                if self.current_left != self.target_left or self.current_right != self.target_right:
+                    self.current_left = self._step_ramp(self.current_left, self.target_left, dt)
+                    self.current_right = self._step_ramp(self.current_right, self.target_right, dt)
+                    self.is_stopped = (
+                        self.target_left == 0 and self.target_right == 0
+                        and abs(self.current_left) < 0.5 and abs(self.current_right) < 0.5
+                    )
+                    self._apply_hw_outputs()
 
     def cleanup(self):
         self.running = False
-        self.set_motors(0, 0)
+        self.set_motors(0, 0, immediate=True)
         if self.pwm_left:
             try:
                 self.pwm_left.close()
@@ -507,7 +562,8 @@ def run_websocket_client(server_url: str, motor_driver: L298NMotorDriver):
                     if msg_type == "drive":
                         left = int(data.get("left", 0))
                         right = int(data.get("right", 0))
-                        motor_driver.set_motors(left, right)
+                        is_emergency = bool(data.get("emergency"))
+                        motor_driver.set_motors(left, right, immediate=is_emergency)
                     elif msg_type == "calibration":
                         motor_driver.set_calibration(
                             invert_left=data.get("invertLeft"),
@@ -567,6 +623,7 @@ def main():
     parser.add_argument("--pwm-freq", type=int, default=100, help="Frequenza PWM L298N/L298D in Hz (default 100)")
     parser.add_argument("--no-pwm", action="store_true", help="Usa ENA/ENB in modalità digitale pura ON/OFF (senza PWM)")
     parser.add_argument("--min-pwm", type=int, default=0, help="Soglia minima PWM anti-stallo (es. 55, 70 o 100)")
+    parser.add_argument("--ramp-rate", type=float, default=110.0, help="Velocità rampa soft-start in %%/s (default 110, più basso = partenza più lenta)")
     parser.add_argument("--no-invert-left", action="store_false", dest="invert_left", default=True, help="Non invertire polarità motore sinistro (default: invertito)")
     parser.add_argument("--no-invert-right", action="store_false", dest="invert_right", default=True, help="Non invertire polarità motore destro (default: invertito)")
     parser.add_argument("--no-swap-motors", action="store_false", dest="swap_motors", default=True, help="Non scambiare canale sinistro e destro (default: scambiati)")
@@ -589,7 +646,8 @@ def main():
         enb=args.enb, in3=args.in3, in4=args.in4,
         pwm_freq=args.pwm_freq, use_pwm=(not args.no_pwm),
         invert_left=args.invert_left, invert_right=args.invert_right,
-        swap_motors=args.swap_motors, min_pwm_percent=args.min_pwm
+        swap_motors=args.swap_motors, min_pwm_percent=args.min_pwm,
+        ramp_rate=args.ramp_rate
     )
 
     if args.test_motors:
@@ -604,7 +662,7 @@ def main():
             ]:
                 logging.info(f"TEST: {label}")
                 for i in range(4):
-                    motor_driver.set_motors(l_spd, r_spd)
+                    motor_driver.set_motors(l_spd, r_spd, immediate=True)
                     if i == 0 and motor_driver.pwm_left:
                         logging.info(
                             f"   Stato Pin -> ENA={motor_driver.pwm_left.value} "
@@ -613,7 +671,7 @@ def main():
                             f"IN3={motor_driver.dir_right1.value} IN4={motor_driver.dir_right2.value}"
                         )
                     time.sleep(0.35)
-                motor_driver.set_motors(0, 0)
+                motor_driver.set_motors(0, 0, immediate=True)
                 time.sleep(0.5)
         finally:
             motor_driver.cleanup()
