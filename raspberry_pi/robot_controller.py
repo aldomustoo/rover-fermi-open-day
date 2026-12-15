@@ -95,7 +95,7 @@ class L298NMotorDriver:
         use_pwm=True,
         invert_left=True,
         invert_right=True,
-        swap_motors=False,
+        swap_motors=True,
         min_pwm_percent=0,
     ):
         self.ena_pin = ena
@@ -273,11 +273,13 @@ class StreamingOutput(io.BufferedIOBase):
     """Buffer condiviso thread-safe: notifica istantaneamente tutti i 6 tablet."""
     def __init__(self):
         self.frame = None
+        self.frame_id = 0
         self.condition = threading.Condition()
 
     def write(self, buf):
         with self.condition:
             self.frame = bytes(buf)
+            self.frame_id += 1
             self.condition.notify_all()
         return len(buf)
 
@@ -292,7 +294,8 @@ class ReuseThreadingHTTPServer(ThreadingHTTPServer):
 
 class MJPEGStreamHandler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path in ['/stream.mjpg', '/stream', '/']:
+        path = self.path.split('?', 1)[0]
+        if path in ['/stream.mjpg', '/stream', '/']:
             self.send_response(200)
             self.send_header('Age', '0')
             self.send_header('Cache-Control', 'no-cache, private')
@@ -300,21 +303,26 @@ class MJPEGStreamHandler(BaseHTTPRequestHandler):
             self.send_header('Access-Control-Allow-Origin', '*')
             self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=FRAME')
             self.end_headers()
+            last_sent_id = -1
             try:
                 while True:
                     with stream_output.condition:
-                        stream_output.condition.wait(timeout=2.0)
+                        if stream_output.frame_id == last_sent_id or stream_output.frame is None:
+                            stream_output.condition.wait(timeout=2.0)
+                        if stream_output.frame is None or stream_output.frame_id == last_sent_id:
+                            continue
                         frame = stream_output.frame
-                    if frame:
-                        self.wfile.write(b'--FRAME\r\n')
-                        self.send_header('Content-Type', 'image/jpeg')
-                        self.send_header('Content-Length', str(len(frame)))
-                        self.end_headers()
-                        self.wfile.write(frame)
-                        self.wfile.write(b'\r\n')
+                        last_sent_id = stream_output.frame_id
+                    self.wfile.write(b'--FRAME\r\n')
+                    self.send_header('Content-Type', 'image/jpeg')
+                    self.send_header('Content-Length', str(len(frame)))
+                    self.end_headers()
+                    self.wfile.write(frame)
+                    self.wfile.write(b'\r\n')
+                    self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, Exception):
                 pass
-        elif self.path == '/snapshot.jpg':
+        elif path == '/snapshot.jpg':
             frame = stream_output.frame
             if frame:
                 self.send_response(200)
@@ -334,15 +342,26 @@ class MJPEGStreamHandler(BaseHTTPRequestHandler):
         return
 
 
-def start_camera_capture(width=640, height=360, fps=24, rotate_180=True):
+def start_camera_capture(
+    width=640,
+    height=360,
+    fps=24,
+    rotate_180=False,
+    focus_mode="manual",
+    lens_position=1.0,
+):
     """
     Configura Picamera2 ottimizzata per Camera Module 3 Wide (TNBA2004 / IMX708)
     su Raspberry Pi 3 B v1.2 (32-bit).
     Usa formato 16:9 (640x360) per mantenere il FOV grandangolare 120° senza crop,
-    rotazione hardware 180° (hflip+vflip) per montaggio capovolto e MJPEGEncoder nativo.
+    rotazione hardware 180° (hflip+vflip) per montaggio capovolto, fuoco fisso
+    iperfocale (evita sfocature durante movimento/vibrazioni) ed esposizione rapida.
     """
     if HAS_CAMERA:
-        logging.info(f"Avvio CSI Camera Module 3 Wide ({width}x{height} @ {fps}fps, rotate_180={rotate_180})...")
+        logging.info(
+            f"Avvio CSI Camera Module 3 Wide ({width}x{height} @ {fps}fps, "
+            f"rotate_180={rotate_180}, focus={focus_mode}, lens={lens_position})..."
+        )
         try:
             picam2 = Picamera2()
             config_kwargs = {
@@ -356,19 +375,33 @@ def start_camera_capture(width=640, height=360, fps=24, rotate_180=True):
             video_config = picam2.create_video_configuration(**config_kwargs)
             picam2.configure(video_config)
 
-            # Abilita Autofocus Continuo (PDAF) specifico di Camera Module 3 (IMX708)
+            # Controlli ottica & anti motion-blur durante la marcia del rover
             if HAS_LIBCAMERA_CONTROLS:
-                try:
-                    picam2.set_controls({
-                        "AfMode": controls.AfModeEnum.Continuous,
-                        "AfSpeed": controls.AfSpeedEnum.Fast
-                    })
-                    logging.info("Autofocus continuo IMX708 (Camera Module 3 Wide) attivato.")
-                except Exception as af_err:
-                    logging.warning(f"Impossibile impostare Autofocus continuo: {af_err}")
+                cam_controls = {}
+                if focus_mode == "continuous":
+                    cam_controls["AfMode"] = controls.AfModeEnum.Continuous
+                    cam_controls["AfSpeed"] = controls.AfSpeedEnum.Fast
+                    if hasattr(controls, "AfRangeEnum"):
+                        cam_controls["AfRange"] = controls.AfRangeEnum.Normal
+                else:
+                    # Fuoco fisso iperfocale (1.0 diottrie = ~1m -> nitido da ~35cm a infinito su 2.75mm Wide)
+                    cam_controls["AfMode"] = controls.AfModeEnum.Manual
+                    cam_controls["LensPosition"] = float(lens_position)
 
-            # Avvia encoding MJPEG nativo verso lo StreamingOutput condiviso
-            encoder = MJPEGEncoder(bitrate=3000000)
+                if hasattr(controls, "AeExposureModeEnum"):
+                    cam_controls["AeExposureMode"] = controls.AeExposureModeEnum.Short
+                if hasattr(controls, "draft") and hasattr(controls.draft, "NoiseReductionModeEnum"):
+                    cam_controls["NoiseReductionMode"] = controls.draft.NoiseReductionModeEnum.Fast
+
+                for ctrl_key, ctrl_val in cam_controls.items():
+                    try:
+                        picam2.set_controls({ctrl_key: ctrl_val})
+                    except Exception as ctrl_err:
+                        logging.warning(f"Controllo camera {ctrl_key} non applicato: {ctrl_err}")
+                logging.info(f"Controlli camera applicati: {', '.join(cam_controls.keys())}")
+
+            # Bitrate bilanciato per evitare blocchi/cadute Wi-Fi quando tutta l'immagine si muove
+            encoder = MJPEGEncoder(bitrate=1800000)
             picam2.start_recording(encoder, FileOutput(stream_output))
             logging.info("Streaming MJPEG hardware avviato con successo!")
             return picam2
@@ -528,13 +561,15 @@ def main():
     parser.add_argument("--width", type=int, default=640, help="Larghezza video (default 640 per 16:9 Wide)")
     parser.add_argument("--height", type=int, default=360, help="Altezza video (default 360 per 16:9 Wide)")
     parser.add_argument("--fps", type=int, default=24, help="Frame rate video (default 24fps)")
-    parser.add_argument("--no-rotate-180", action="store_false", dest="rotate_180", default=True, help="Disabilita la rotazione 180° (di default capovolta)")
+    parser.add_argument("--rotate-180", action="store_true", dest="rotate_180", default=False, help="Abilita rotazione 180° se la camera è capovolta (default: dritta)")
+    parser.add_argument("--focus-mode", choices=["manual", "continuous"], default="manual", help="Fuoco Camera 3: manual iperfocale anti-sfocatura (default) o continuous")
+    parser.add_argument("--lens-position", type=float, default=1.0, help="Posizione lente manuale in diottrie (default 1.0 = ~1m, nitido da 35cm a infinito)")
     parser.add_argument("--pwm-freq", type=int, default=100, help="Frequenza PWM L298N/L298D in Hz (default 100)")
     parser.add_argument("--no-pwm", action="store_true", help="Usa ENA/ENB in modalità digitale pura ON/OFF (senza PWM)")
     parser.add_argument("--min-pwm", type=int, default=0, help="Soglia minima PWM anti-stallo (es. 55, 70 o 100)")
     parser.add_argument("--no-invert-left", action="store_false", dest="invert_left", default=True, help="Non invertire polarità motore sinistro (default: invertito)")
     parser.add_argument("--no-invert-right", action="store_false", dest="invert_right", default=True, help="Non invertire polarità motore destro (default: invertito)")
-    parser.add_argument("--swap-motors", action="store_true", help="Scambia canale sinistro e destro")
+    parser.add_argument("--no-swap-motors", action="store_false", dest="swap_motors", default=True, help="Non scambiare canale sinistro e destro (default: scambiati)")
     parser.add_argument("--test-motors", action="store_true", help="Esegue un test diretto dei motori L298N e poi esce")
     parser.add_argument("--ena", type=int, default=PIN_ENA, help="GPIO BCM per ENA (sinistro)")
     parser.add_argument("--in1", type=int, default=PIN_IN1, help="GPIO BCM per IN1 (sinistro)")
@@ -586,7 +621,12 @@ def main():
         return
 
     picam2_instance = start_camera_capture(
-        width=args.width, height=args.height, fps=args.fps, rotate_180=args.rotate_180
+        width=args.width,
+        height=args.height,
+        fps=args.fps,
+        rotate_180=args.rotate_180,
+        focus_mode=args.focus_mode,
+        lens_position=args.lens_position,
     )
 
     # ReuseThreadingHTTPServer permette a tutti i 6 tablet di ricevere lo stream e previene Errno 98 al riavvio

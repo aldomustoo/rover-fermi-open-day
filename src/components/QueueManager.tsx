@@ -21,7 +21,7 @@ export const QueueManager: React.FC<QueueManagerProps> = ({
   const queueIndex = queueState.queue.findIndex((q) => q.id === myId);
   const isInQueue = queueIndex !== -1;
 
-  const totalTime = queueState.slotDurationSec || 45;
+  const totalTime = queueState.slotDurationSec || 30;
   const progressPercent = Math.max(0, Math.min(100, (queueState.timeRemainingSec / totalTime) * 100));
 
   return (

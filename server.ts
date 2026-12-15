@@ -85,7 +85,7 @@ let testMotorTimers: NodeJS.Timeout[] = [];
 const motorCalibration: MotorCalibrationState = {
   invertLeft: true,
   invertRight: true,
-  swapMotors: false,
+  swapMotors: true,
   minPwmPercent: 0,
 };
 
@@ -109,16 +109,20 @@ const shellyConfig: ShellyState = {
 const queueState: QueueState = {
   activePilotId: null,
   activePilotName: null,
-  timeRemainingSec: 45,
-  slotDurationSec: 45,
+  timeRemainingSec: 30,
+  slotDurationSec: 30,
   maxSpeedPercent: 100,
   safeMode: true,
   queue: [],
 };
 
 // Polling Shelly status
+let onShellyChange: (() => void) | null = null;
+
 async function pollShellyStatus() {
   if (!shellyConfig.enabled || !shellyConfig.ip) return;
+  const prevOn = shellyConfig.isOn;
+  const prevReachable = shellyConfig.reachable;
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 1800);
@@ -134,6 +138,10 @@ async function pollShellyStatus() {
     }
   } catch {
     shellyConfig.reachable = false;
+  }
+
+  if ((prevOn !== shellyConfig.isOn || prevReachable !== shellyConfig.reachable) && onShellyChange) {
+    onShellyChange();
   }
 }
 
@@ -223,9 +231,36 @@ async function startServer() {
     }
   }, 1000);
 
+  onShellyChange = () => {
+    broadcast('shelly:update', {
+      isOn: shellyConfig.isOn,
+      reachable: shellyConfig.reachable,
+    });
+  };
+
   // REST API Endpoints
   app.get('/api/status', (_req, res) => {
     res.json(getFullBroadcastState());
+  });
+
+  // Lamp Action Sync Endpoint (for Shelly 1 "Actions" URLs: ?state=on / ?state=off)
+  app.get('/api/lamp/sync', (req, res) => {
+    const raw = String(req.query.state ?? req.query.turn ?? '').toLowerCase();
+    if (raw === 'on' || raw === '1' || raw === 'true') {
+      shellyConfig.isOn = true;
+    } else if (raw === 'off' || raw === '0' || raw === 'false') {
+      shellyConfig.isOn = false;
+    } else if (raw === 'toggle') {
+      shellyConfig.isOn = !shellyConfig.isOn;
+    }
+    shellyConfig.reachable = true;
+    shellyConfig.lastCheck = Date.now();
+
+    broadcast('shelly:update', {
+      isOn: shellyConfig.isOn,
+      reachable: shellyConfig.reachable,
+    });
+    res.json({ success: true, isOn: shellyConfig.isOn });
   });
 
   // Shelly Toggle Endpoint

@@ -42,8 +42,8 @@ export default function App() {
   const [queueState, setQueueState] = useState<QueueState>({
     activePilotId: null,
     activePilotName: null,
-    timeRemainingSec: 45,
-    slotDurationSec: 45,
+    timeRemainingSec: 30,
+    slotDurationSec: 30,
     maxSpeedPercent: 100,
     safeMode: true,
     queue: [],
@@ -65,7 +65,7 @@ export default function App() {
   const [motorCalibration, setMotorCalibration] = useState<MotorCalibration>({
     invertLeft: true,
     invertRight: true,
-    swapMotors: false,
+    swapMotors: true,
     minPwmPercent: 0,
   });
 

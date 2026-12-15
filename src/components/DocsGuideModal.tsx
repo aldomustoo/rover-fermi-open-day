@@ -43,10 +43,10 @@ def set_motors(left, right):
     elif right < 0: dir_dx1.off(); dir_dx2.on(); pwm_dx.value = abs(right)/100.0
     else: dir_dx1.off(); dir_dx2.off(); pwm_dx.value = 0.0
 
-# Camera Module 3 Wide (640x360 16:9 FOV 120° + rotazione 180° + Autofocus Continuo)
+# Camera Module 3 Wide (640x360 16:9 FOV 120° + Fuoco fisso iperfocale)
 picam2 = Picamera2()
-picam2.configure(picam2.create_video_configuration(main={"size": (640, 360)}, transform=Transform(hflip=1, vflip=1)))
-picam2.set_controls({"AfMode": controls.AfModeEnum.Continuous})`;
+picam2.configure(picam2.create_video_configuration(main={"size": (640, 360)}))
+picam2.set_controls({"AfMode": controls.AfModeEnum.Manual, "LensPosition": 1.0})`;
 
   const copyToClipboard = () => {
     navigator.clipboard.writeText(pythonScriptPreview);
@@ -300,7 +300,7 @@ picam2.set_controls({"AfMode": controls.AfModeEnum.Continuous})`;
                 <p className="text-xs text-slate-400 leading-relaxed">
                   Apri Chrome su ciascun tablet e vai a: <code className="text-cyan-400 bg-slate-900 px-2 py-0.5 rounded">http://192.168.1.100:8080</code>.
                   Seleziona in alto la postazione (<code className="text-white">Tablet #1</code> .. <code className="text-white">#6</code>).
-                  Tutti vedono lo stream video da <code className="text-white">:8081/stream.mjpg</code> e lo stato della lampada; la guida ruota a turni di 45s.
+                  Tutti vedono lo stream video da <code className="text-white">:8081/stream.mjpg</code> e lo stato della lampada; la guida ruota a turni di 30s.
                 </p>
               </div>
             </div>

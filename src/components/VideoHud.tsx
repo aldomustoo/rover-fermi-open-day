@@ -22,10 +22,27 @@ export const VideoHud: React.FC<VideoHudProps> = ({
   rightMotorSpeed,
 }) => {
   const [streamError, setStreamError] = useState(false);
+  const [streamRetryTick, setStreamRetryTick] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [heading, setHeading] = useState(142);
+
+  // Reset stream error whenever camera URL changes
+  useEffect(() => {
+    setStreamError(false);
+    setStreamRetryTick(0);
+  }, [camStreamUrl]);
+
+  // Auto-retry MJPEG stream after transient Wi-Fi/motor-surge frame drops
+  useEffect(() => {
+    if (!camStreamUrl || !streamError) return;
+    const timer = setTimeout(() => {
+      setStreamError(false);
+      setStreamRetryTick((prev) => prev + 1);
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [camStreamUrl, streamError]);
 
   // Fallback interactive synthetic HUD canvas when hardware stream is waiting
   useEffect(() => {
@@ -153,8 +170,9 @@ export const VideoHud: React.FC<VideoHudProps> = ({
       {/* Video Content: Physical Stream or Synthetic HUD */}
       {camStreamUrl && !streamError ? (
         <img
-          src={camStreamUrl}
+          src={streamRetryTick > 0 ? `${camStreamUrl}?t=${streamRetryTick}` : camStreamUrl}
           alt="CSI Camera Live Feed"
+          onLoad={() => setStreamError(false)}
           onError={() => setStreamError(true)}
           className="absolute inset-0 w-full h-full object-cover z-0"
         />
