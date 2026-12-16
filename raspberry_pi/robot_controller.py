@@ -351,9 +351,14 @@ class MJPEGStreamHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split('?', 1)[0]
         if path in ['/stream.mjpg', '/stream', '/']:
+            try:
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                self.connection.settimeout(3.0)
+            except Exception:
+                pass
             self.send_response(200)
             self.send_header('Age', '0')
-            self.send_header('Cache-Control', 'no-cache, private')
+            self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate, private')
             self.send_header('Pragma', 'no-cache')
             self.send_header('Access-Control-Allow-Origin', '*')
             self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=FRAME')
@@ -375,7 +380,7 @@ class MJPEGStreamHandler(BaseHTTPRequestHandler):
                     self.wfile.write(frame)
                     self.wfile.write(b'\r\n')
                     self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, Exception):
+            except (BrokenPipeError, ConnectionResetError, TimeoutError, socket.timeout, Exception):
                 pass
         elif path == '/snapshot.jpg':
             frame = stream_output.frame
@@ -398,55 +403,91 @@ class MJPEGStreamHandler(BaseHTTPRequestHandler):
 
 
 def start_camera_capture(
-    width=640,
-    height=360,
-    fps=24,
+    width=960,
+    height=540,
+    fps=20,
+    bitrate=5500000,
+    encoder_type="mjpeg",
+    jpeg_quality=80,
     rotate_180=False,
     focus_mode="manual",
-    lens_position=1.0,
+    lens_position=0.5,
 ):
     """
     Configura Picamera2 ottimizzata per Camera Module 3 Wide (TNBA2004 / IMX708)
-    su Raspberry Pi 3 B v1.2 (32-bit).
-    Usa formato 16:9 (640x360) per mantenere il FOV grandangolare 120° senza crop,
-    rotazione hardware 180° (hflip+vflip) per montaggio capovolto, fuoco fisso
-    iperfocale (evita sfocature durante movimento/vibrazioni) ed esposizione rapida.
+    su Raspberry Pi 3 B v1.2 (32-bit):
+    - Forza il readout sensore full-FOV 2x2 binned (2304x1296) per evitare il crop
+      centrale 1536x864 e raccogliere più luce con meno rumore.
+    - Risoluzione 960x540 (qHD 16:9) @ 20fps con bitrate 5.5 Mbps: ~34 KB/frame,
+      immagine nitida senza blocchi di compressione.
+    - Esposizione Normal + anti-sfarfallio 50Hz per interni scolastici puliti.
+    - Fuoco fisso iperfocale (0.5 diottrie = ~2m -> nitido da ~65cm a infinito).
     """
     if HAS_CAMERA:
         logging.info(
             f"Avvio CSI Camera Module 3 Wide ({width}x{height} @ {fps}fps, "
-            f"rotate_180={rotate_180}, focus={focus_mode}, lens={lens_position})..."
+            f"encoder={encoder_type}, bitrate={bitrate/1e6:.1f}Mbps, rotate_180={rotate_180}, "
+            f"focus={focus_mode}, lens={lens_position})..."
         )
         try:
             picam2 = Picamera2()
             config_kwargs = {
                 "main": {"size": (width, height)},
                 "controls": {"FrameRate": fps},
+                "buffer_count": 4,
             }
             if rotate_180 and Transform is not None:
                 config_kwargs["transform"] = Transform(hflip=1, vflip=1)
 
-            # 16:9 preserva tutto il grandangolo del sensore IMX708 ed è leggero per Pi 3B
-            video_config = picam2.create_video_configuration(**config_kwargs)
+            # Forza readout 2304x1296 su IMX708 per mantenere tutto il grandangolo 120° senza crop
+            try:
+                sensor_modes = getattr(picam2, "sensor_modes", []) or []
+                has_full_fov_binning = any(
+                    m.get("size") == (2304, 1296) for m in sensor_modes if isinstance(m, dict)
+                )
+                if has_full_fov_binning:
+                    config_kwargs["sensor"] = {"output_size": (2304, 1296)}
+                    logging.info("Modalità sensore selezionata: 2304x1296 (2x2 binned, Full FOV 120°)")
+            except Exception as mode_err:
+                logging.debug(f"Auto-selezione sensor_modes: {mode_err}")
+
+            try:
+                video_config = picam2.create_video_configuration(**config_kwargs)
+            except TypeError:
+                config_kwargs.pop("sensor", None)
+                config_kwargs.pop("buffer_count", None)
+                video_config = picam2.create_video_configuration(**config_kwargs)
+
             picam2.configure(video_config)
 
-            # Controlli ottica & anti motion-blur durante la marcia del rover
+            # Controlli ottica, esposizione pulita e nitidezza per interni
             if HAS_LIBCAMERA_CONTROLS:
                 cam_controls = {}
                 if focus_mode == "continuous":
                     cam_controls["AfMode"] = controls.AfModeEnum.Continuous
-                    cam_controls["AfSpeed"] = controls.AfSpeedEnum.Fast
+                    cam_controls["AfSpeed"] = controls.AfSpeedEnum.Normal
                     if hasattr(controls, "AfRangeEnum"):
                         cam_controls["AfRange"] = controls.AfRangeEnum.Normal
+                elif focus_mode == "auto":
+                    cam_controls["AfMode"] = controls.AfModeEnum.Auto
                 else:
-                    # Fuoco fisso iperfocale (1.0 diottrie = ~1m -> nitido da ~35cm a infinito su 2.75mm Wide)
+                    # 0.5 diottrie (~2m) mantiene a fuoco da ~65cm a infinito su Wide 2.75mm f/2.2
                     cam_controls["AfMode"] = controls.AfModeEnum.Manual
                     cam_controls["LensPosition"] = float(lens_position)
 
+                # Esposizione Normal: evita gain/ISO altissimi che sgranano l'immagine al chiuso
                 if hasattr(controls, "AeExposureModeEnum"):
-                    cam_controls["AeExposureMode"] = controls.AeExposureModeEnum.Short
-                if hasattr(controls, "draft") and hasattr(controls.draft, "NoiseReductionModeEnum"):
-                    cam_controls["NoiseReductionMode"] = controls.draft.NoiseReductionModeEnum.Fast
+                    cam_controls["AeExposureMode"] = controls.AeExposureModeEnum.Normal
+                if hasattr(controls, "AeFlickerModeEnum"):
+                    try:
+                        cam_controls["AeFlickerMode"] = controls.AeFlickerModeEnum.Manual
+                        cam_controls["AeFlickerPeriod"] = 10000  # 50Hz rete elettrica EU/IT
+                    except Exception:
+                        pass
+
+                cam_controls["Sharpness"] = 1.3
+                cam_controls["Contrast"] = 1.05
+                cam_controls["Saturation"] = 1.05
 
                 for ctrl_key, ctrl_val in cam_controls.items():
                     try:
@@ -455,10 +496,21 @@ def start_camera_capture(
                         logging.warning(f"Controllo camera {ctrl_key} non applicato: {ctrl_err}")
                 logging.info(f"Controlli camera applicati: {', '.join(cam_controls.keys())}")
 
-            # Bitrate bilanciato per evitare blocchi/cadute Wi-Fi quando tutta l'immagine si muove
-            encoder = MJPEGEncoder(bitrate=1800000)
+            if encoder_type == "jpeg":
+                from picamera2.encoders import JpegEncoder
+                encoder = JpegEncoder(q=max(40, min(95, int(jpeg_quality))), num_threads=2)
+                logging.info(f"Encoder selezionato: JpegEncoder qualità costante Q={jpeg_quality}")
+            else:
+                encoder = MJPEGEncoder(bitrate=int(bitrate))
+                logging.info(f"Encoder selezionato: MJPEGEncoder hardware @ {bitrate/1e6:.1f} Mbps")
+
             picam2.start_recording(encoder, FileOutput(stream_output))
-            logging.info("Streaming MJPEG hardware avviato con successo!")
+            if focus_mode == "auto":
+                try:
+                    picam2.autofocus_cycle(wait=False)
+                except Exception:
+                    pass
+            logging.info("Streaming MJPEG avviato con successo!")
             return picam2
         except Exception as e:
             logging.warning(f"Errore hardware CSI Camera ({e}). Attivazione flusso test pattern.")
@@ -487,10 +539,10 @@ def start_camera_capture(
             draw.line([(cx, cy - 25), (cx, cy + 25)], fill=(16, 185, 129), width=2)
             draw.ellipse([(cx - 18, cy - 18), (cx + 18, cy + 18)], outline=(16, 185, 129), width=2)
             draw.text((16, 16), "I.S. E. FERMI MANTOVA - CAMERA 3 WIDE TEST", fill=(241, 245, 249))
-            draw.text((16, 36), f"640x360 16:9 | {fps} FPS | FRAME {t:06d}", fill=(56, 189, 248))
+            draw.text((16, 36), f"{width}x{height} 16:9 | {fps} FPS | FRAME {t:06d}", fill=(56, 189, 248))
 
             buf = io.BytesIO()
-            img.save(buf, format='JPEG', quality=65)
+            img.save(buf, format='JPEG', quality=80)
             stream_output.write(buf.getvalue())
             time.sleep(1.0 / fps)
 
@@ -614,12 +666,15 @@ def main():
     parser = argparse.ArgumentParser(description="Fermi Mantova - Rover Open Day Controller (Pi 3B + Cam 3 Wide)")
     parser.add_argument("--server", default="ws://192.168.1.100:8080", help="URL WebSocket server (es. ws://192.168.1.100:8080)")
     parser.add_argument("--cam-port", type=int, default=8081, help="Porta HTTP stream MJPEG telecamera CSI")
-    parser.add_argument("--width", type=int, default=640, help="Larghezza video (default 640 per 16:9 Wide)")
-    parser.add_argument("--height", type=int, default=360, help="Altezza video (default 360 per 16:9 Wide)")
-    parser.add_argument("--fps", type=int, default=24, help="Frame rate video (default 24fps)")
+    parser.add_argument("--width", type=int, default=960, help="Larghezza video (default 960 per 16:9 Wide nitido)")
+    parser.add_argument("--height", type=int, default=540, help="Altezza video (default 540 per 16:9 Wide nitido)")
+    parser.add_argument("--fps", type=int, default=20, help="Frame rate video (default 20fps)")
+    parser.add_argument("--bitrate", type=int, default=5500000, help="Bitrate MJPEG hardware in bps (default 5500000 = 5.5 Mbps)")
+    parser.add_argument("--encoder", choices=["mjpeg", "jpeg"], default="mjpeg", help="Encoder video: mjpeg hardware (default) o jpeg qualità costante")
+    parser.add_argument("--jpeg-quality", type=int, default=80, help="Qualità JPEG 40-95 usata con --encoder jpeg (default 80)")
     parser.add_argument("--rotate-180", action="store_true", dest="rotate_180", default=False, help="Abilita rotazione 180° se la camera è capovolta (default: dritta)")
-    parser.add_argument("--focus-mode", choices=["manual", "continuous"], default="manual", help="Fuoco Camera 3: manual iperfocale anti-sfocatura (default) o continuous")
-    parser.add_argument("--lens-position", type=float, default=1.0, help="Posizione lente manuale in diottrie (default 1.0 = ~1m, nitido da 35cm a infinito)")
+    parser.add_argument("--focus-mode", choices=["manual", "auto", "continuous"], default="manual", help="Fuoco Camera 3: manual iperfocale (default), auto all'avvio o continuous")
+    parser.add_argument("--lens-position", type=float, default=0.5, help="Posizione lente manuale in diottrie (default 0.5 = ~2m, nitido da 65cm a infinito)")
     parser.add_argument("--pwm-freq", type=int, default=100, help="Frequenza PWM L298N/L298D in Hz (default 100)")
     parser.add_argument("--no-pwm", action="store_true", help="Usa ENA/ENB in modalità digitale pura ON/OFF (senza PWM)")
     parser.add_argument("--min-pwm", type=int, default=0, help="Soglia minima PWM anti-stallo (es. 55, 70 o 100)")
@@ -682,6 +737,9 @@ def main():
         width=args.width,
         height=args.height,
         fps=args.fps,
+        bitrate=args.bitrate,
+        encoder_type=args.encoder,
+        jpeg_quality=args.jpeg_quality,
         rotate_180=args.rotate_180,
         focus_mode=args.focus_mode,
         lens_position=args.lens_position,

@@ -43,10 +43,10 @@ def set_motors(left, right):
     elif right < 0: dir_dx1.off(); dir_dx2.on(); pwm_dx.value = abs(right)/100.0
     else: dir_dx1.off(); dir_dx2.off(); pwm_dx.value = 0.0
 
-# Camera Module 3 Wide (640x360 16:9 FOV 120° + Fuoco fisso iperfocale)
+# Camera Module 3 Wide (960x540 16:9 Full-FOV 2304x1296 + Fuoco iperfocale 2m)
 picam2 = Picamera2()
-picam2.configure(picam2.create_video_configuration(main={"size": (640, 360)}))
-picam2.set_controls({"AfMode": controls.AfModeEnum.Manual, "LensPosition": 1.0})`;
+picam2.configure(picam2.create_video_configuration(sensor={"output_size": (2304, 1296)}, main={"size": (960, 540)}))
+picam2.set_controls({"AfMode": controls.AfModeEnum.Manual, "LensPosition": 0.5, "AeExposureMode": controls.AeExposureModeEnum.Normal})`;
 
   const copyToClipboard = () => {
     navigator.clipboard.writeText(pythonScriptPreview);
@@ -200,7 +200,7 @@ picam2.set_controls({"AfMode": controls.AfModeEnum.Manual, "LensPosition": 1.0})
                 <p className="text-xs text-slate-400 leading-relaxed">
                   Solleva la clip del connettore <strong>CAMERA</strong> (tra HDMI e jack audio).
                   Inserisci la flat cable 15-pin con i contatti argentati rivolti verso la porta HDMI e richiudi la clip.
-                  Richiede <strong>libcamera / picamera2</strong> (no legacy camera) ed è configurata a <strong>640×360 (16:9)</strong> per sfruttare tutto il grandangolo 120° con autofocus continuo.
+                  Richiede <strong>libcamera / picamera2</strong> (no legacy camera) ed è configurata a <strong>960×540 (16:9)</strong> con readout completo del sensore (2304×1296) per mantenere tutto il grandangolo 120° con esposizione pulita e fuoco iperfocale stabile anche in movimento.
                 </p>
               </div>
             </div>

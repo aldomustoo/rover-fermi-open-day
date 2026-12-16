@@ -172,6 +172,7 @@ export const VideoHud: React.FC<VideoHudProps> = ({
         <img
           src={streamRetryTick > 0 ? `${camStreamUrl}?t=${streamRetryTick}` : camStreamUrl}
           alt="CSI Camera Live Feed"
+          decoding="async"
           onLoad={() => setStreamError(false)}
           onError={() => setStreamError(true)}
           className="absolute inset-0 w-full h-full object-cover z-0"
@@ -179,14 +180,14 @@ export const VideoHud: React.FC<VideoHudProps> = ({
       ) : (
         <canvas
           ref={canvasRef}
-          width={800}
-          height={450}
+          width={960}
+          height={540}
           className="absolute inset-0 w-full h-full object-cover z-0"
         />
       )}
 
-      {/* Vignette & scanline overlay */}
-      <div className="absolute inset-0 pointer-events-none bg-[radial-gradient(circle_at_center,transparent_40%,rgba(2,6,23,0.75)_100%)] z-10" />
+      {/* Subtle edge vignette so wide-angle stream edges stay bright and clear */}
+      <div className="absolute inset-0 pointer-events-none bg-[radial-gradient(circle_at_center,transparent_68%,rgba(2,6,23,0.30)_100%)] z-10" />
 
       {/* TOP HUD BAR */}
       <div className="absolute top-0 inset-x-0 p-3 sm:p-4 flex items-center justify-between text-xs font-mono z-20 pointer-events-none">
@@ -195,9 +196,9 @@ export const VideoHud: React.FC<VideoHudProps> = ({
           <Camera className="w-4 h-4 text-cyan-400 animate-pulse" />
           <span className="font-bold text-white">CSI-CAM 0</span>
           <span className="text-slate-400">|</span>
-          <span className="text-emerald-400 font-semibold">24 FPS</span>
+          <span className="text-emerald-400 font-semibold">20 FPS</span>
           <span className="text-slate-400 hidden sm:inline">|</span>
-          <span className="text-slate-300 hidden sm:inline">640x360</span>
+          <span className="text-slate-300 hidden sm:inline">960×540</span>
         </div>
 
         {/* Center Pilot Status Pill */}
