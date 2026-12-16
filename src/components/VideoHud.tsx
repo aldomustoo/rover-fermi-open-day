@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Camera, Radio, Compass, BatteryCharging, Gauge, Maximize2 } from 'lucide-react';
 import type { RobotState } from '../types';
+import { startMjpegStream, type MjpegStatus } from '../services/mjpegStream';
 
 interface VideoHudProps {
   robotState: RobotState;
@@ -21,31 +22,39 @@ export const VideoHud: React.FC<VideoHudProps> = ({
   leftMotorSpeed,
   rightMotorSpeed,
 }) => {
-  const [streamError, setStreamError] = useState(false);
-  const [streamRetryTick, setStreamRetryTick] = useState(0);
+  const [streamStatus, setStreamStatus] = useState<MjpegStatus>('idle');
+  const [streamFps, setStreamFps] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const videoCanvasRef = useRef<HTMLCanvasElement>(null);
   const [heading, setHeading] = useState(142);
+  const isLive = Boolean(camStreamUrl) && streamStatus === 'live';
+  const isReconnecting = Boolean(camStreamUrl) && (streamStatus === 'stalled' || streamStatus === 'error');
 
-  // Reset stream error whenever camera URL changes
+  // Stream MJPEG letto via fetch: chiusura esplicita della connessione, watchdog
+  // anti-blocco e riconnessione automatica (vedi services/mjpegStream.ts)
   useEffect(() => {
-    setStreamError(false);
-    setStreamRetryTick(0);
+    const canvas = videoCanvasRef.current;
+    if (!camStreamUrl || !canvas) {
+      setStreamStatus('idle');
+      return;
+    }
+    const stop = startMjpegStream({
+      url: camStreamUrl,
+      canvas,
+      onStatus: setStreamStatus,
+      onFps: setStreamFps,
+    });
+    return () => {
+      stop();
+      setStreamStatus('idle');
+    };
   }, [camStreamUrl]);
-
-  // Auto-retry MJPEG stream after transient Wi-Fi/motor-surge frame drops
-  useEffect(() => {
-    if (!camStreamUrl || !streamError) return;
-    const timer = setTimeout(() => {
-      setStreamError(false);
-      setStreamRetryTick((prev) => prev + 1);
-    }, 1500);
-    return () => clearTimeout(timer);
-  }, [camStreamUrl, streamError]);
 
   // Fallback interactive synthetic HUD canvas when hardware stream is waiting
   useEffect(() => {
+    if (isLive) return; // niente animazione inutile sotto al video reale
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -141,7 +150,7 @@ export const VideoHud: React.FC<VideoHudProps> = ({
 
     render();
     return () => cancelAnimationFrame(animId);
-  }, [isMyTurn, leftMotorSpeed, rightMotorSpeed]);
+  }, [isMyTurn, leftMotorSpeed, rightMotorSpeed, isLive]);
 
   // Dynamic heading simulation on steering
   useEffect(() => {
@@ -168,22 +177,25 @@ export const VideoHud: React.FC<VideoHudProps> = ({
       className="relative rounded-2xl overflow-hidden border border-slate-800 bg-slate-950 shadow-2xl flex flex-col items-center justify-center aspect-[16/10] sm:aspect-[16/9] w-full select-none"
     >
       {/* Video Content: Physical Stream or Synthetic HUD */}
-      {camStreamUrl && !streamError ? (
-        <img
-          src={streamRetryTick > 0 ? `${camStreamUrl}?t=${streamRetryTick}` : camStreamUrl}
-          alt="CSI Camera Live Feed"
-          decoding="async"
-          onLoad={() => setStreamError(false)}
-          onError={() => setStreamError(true)}
-          className="absolute inset-0 w-full h-full object-cover z-0"
-        />
-      ) : (
-        <canvas
-          ref={canvasRef}
-          width={960}
-          height={540}
-          className="absolute inset-0 w-full h-full object-cover z-0"
-        />
+      <canvas
+        ref={canvasRef}
+        width={960}
+        height={540}
+        className={`absolute inset-0 w-full h-full object-cover z-0 ${isLive ? 'invisible' : ''}`}
+      />
+      <canvas
+        ref={videoCanvasRef}
+        width={960}
+        height={540}
+        aria-label="CSI Camera Live Feed"
+        className={`absolute inset-0 w-full h-full object-cover z-0 ${isLive ? '' : 'invisible'}`}
+      />
+      {isReconnecting && (
+        <div className="absolute inset-0 flex items-center justify-center z-10 pointer-events-none">
+          <div className="bg-slate-900/85 text-amber-300 text-xs font-mono px-3 py-1.5 rounded-xl border border-amber-500/40 shadow-md animate-pulse">
+            Riconnessione video in corso…
+          </div>
+        </div>
       )}
 
       {/* Subtle edge vignette so wide-angle stream edges stay bright and clear */}
@@ -196,7 +208,11 @@ export const VideoHud: React.FC<VideoHudProps> = ({
           <Camera className="w-4 h-4 text-cyan-400 animate-pulse" />
           <span className="font-bold text-white">CSI-CAM 0</span>
           <span className="text-slate-400">|</span>
-          <span className="text-emerald-400 font-semibold">20 FPS</span>
+          {isLive ? (
+            <span className="text-emerald-400 font-semibold">{streamFps} FPS</span>
+          ) : (
+            <span className="text-amber-400 font-semibold">{camStreamUrl ? 'NO SIGNAL' : 'OFFLINE'}</span>
+          )}
           <span className="text-slate-400 hidden sm:inline">|</span>
           <span className="text-slate-300 hidden sm:inline">960×540</span>
         </div>

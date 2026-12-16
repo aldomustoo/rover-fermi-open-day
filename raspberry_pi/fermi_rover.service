@@ -7,7 +7,9 @@ Wants=network-online.target
 Type=simple
 User=pi
 WorkingDirectory=/home/pi/fermi_rover
-ExecStartPre=-/sbin/iw dev wlan0 set power_save off
+# '+' = eseguito come root anche se il servizio gira come 'pi' (senza, iw fallisce in silenzio
+# e il risparmio energetico Wi-Fi resta attivo, causando blocchi dello stream dopo pochi minuti)
+ExecStartPre=-+/sbin/iw dev wlan0 set power_save off
 ExecStart=/usr/bin/python3 /home/pi/fermi_rover/robot_controller.py --server ws://192.168.1.100:8080 --cam-port 8081
 Restart=always
 RestartSec=3

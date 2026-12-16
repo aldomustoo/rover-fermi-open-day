@@ -357,7 +357,8 @@ export default function App() {
             isMyTurn={isMyTurn}
             activePilotName={queueState.activePilotName}
             timeRemainingSec={queueState.timeRemainingSec}
-            camStreamUrl={robotState.connected && robotState.ip ? `http://${robotState.ip}:8081/stream.mjpg` : undefined}
+            // Solo l'IP: una breve riconnessione WebSocket del robot non deve riavviare il video
+            camStreamUrl={robotState.ip ? `http://${robotState.ip}:8081/stream.mjpg` : undefined}
             leftMotorSpeed={leftMotorSpeed}
             rightMotorSpeed={rightMotorSpeed}
           />
