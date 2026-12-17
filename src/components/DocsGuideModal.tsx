@@ -300,7 +300,7 @@ picam2.set_controls({"AfMode": controls.AfModeEnum.Manual, "LensPosition": 0.5, 
                 <p className="text-xs text-slate-400 leading-relaxed">
                   Apri Chrome su ciascun tablet e vai a: <code className="text-cyan-400 bg-slate-900 px-2 py-0.5 rounded">http://192.168.1.100:8080</code>.
                   Seleziona in alto la postazione (<code className="text-white">Tablet #1</code> .. <code className="text-white">#6</code>).
-                  Tutti vedono lo stream video da <code className="text-white">:8081/stream.mjpg</code> e lo stato della lampada; la guida ruota a turni di 30s.
+                  Tutti vedono il video tramite il server (<code className="text-white">/camera.mjpg</code>: il Raspberry invia una sola copia, il server la distribuisce) e lo stato della lampada; la guida ruota a turni di 30s.
                 </p>
               </div>
             </div>

@@ -36,23 +36,26 @@ Tutti i dispositivi si trovano nella **stessa LAN** (Access Point / Router Wi-Fi
   │  • Gestione Turni (Slot-Lease 45s) — accetta drive solo dal pilota  │
   │  • Broadcast stato coda, telemetria, timer e lampada a tutti i tab  │
   │  • Proxy HTTP REST verso Shelly 1 (evita blocchi CORS dei browser)  │
+  │  • Ripetitore video /camera.mjpg: 1 copia dal Pi -> 6 tablet        │
   └───────────────────┬─────────────────────────────┬───────────────────┘
                       │ WebSocket /ws?role=robot    │ HTTP REST /relay/0
+                      │ + 1 solo stream :8081       │
                       ▼ (< 10ms LAN)                ▼
   ┌───────────────────────────────────────┐   ┌─────────────────────────┐
   │     RASPBERRY PI 3 MODEL B v1.2       │   │        SHELLY 1         │
   │    (robot_controller.py • Pi OS 32)   │   │   IP: 192.168.1.50      │
   │  • L298N PWM Motori + Watchdog 400ms  │   │  • Relè Contatto Pulito │
   │  • Camera Module 3 Wide (TNBA2004)    │   │  • Lampada Stand 230V   │
-  │  • Stream MJPEG :8081/stream.mjpg ────┼───┼─────────────────────────┼──► Diretto verso i 6 Tablet
+  │  • Stream MJPEG :8081/stream.mjpg     │   │                         │
   └───────────────────────────────────────┘   └─────────────────────────┘
 ```
 
 ### Perché questa architettura garantisce latenza minima e zero conflitti:
 - **Comandi motori via WebSocket binario/JSON persistente**: nessun overhead HTTP per ogni movimento del joystick.
-- **Stream video diretto P2M (Pi → Multi-Tablet) via `ThreadingHTTPServer` + `MJPEGEncoder` nativo di `Picamera2`**:
+- **Video MJPEG nativo di `Picamera2`, ridistribuito dal server (`cameraRelay.ts`)**:
   - Il video non viene ri-encodato in Python con Pillow (che saturerebbe la CPU 32-bit del Pi 3B): usa l'encoder JPEG/MJPEG nativo di `libcamera`/`picamera2` con latenza tipica **< 50ms** in LAN.
-  - Il buffer usa `threading.Condition()` e `ThreadingHTTPServer` in modo che **tutti i 6 tablet** ricevano il flusso video in parallelo senza bloccarsi a vicenda.
+  - Il Pi invia **una sola copia** del video al server, che la distribuisce ai tablet su `/camera.mjpg`. Il Wi-Fi del Pi 3B (2,4 GHz, una antenna) non regge 6 copie da ~5,5 Mbps (~33 Mbps): con i tablet collegati direttamente al Pi, dopo pochi minuti si bloccavano video e comandi.
+  - Ogni tablet riceve sempre l'ultimo fotogramma: un tablet lento salta fotogrammi senza rallentare gli altri. Se il video del Pi si interrompe, il server si ricollega da solo e i tablet ripartono senza ricaricare la pagina.
 - **Watchdog hardware di sicurezza (400 ms)**: se il Wi-Fi cade o il pilota rilascia il touch/esce dal turno, i motori si fermano entro 0,4 secondi.
 
 ---
@@ -259,6 +262,9 @@ Il file `/server.ts` gestisce in un unico processo Express + WebSocket (`ws`):
    - Al click sul pulsante in dashboard, invia `http://<SHELLY_IP>/relay/0?turn=on|off` e propaga il nuovo stato in tempo reale a tutti e 6 i tablet via WebSocket (`shelly:update`).
 5. **Pannello Supervisore Docenti (`/api/admin/config`, `/api/admin/emergency-stop`)**:
    - Protetto da PIN (`fermi` o `1234`), consente di cambiare in diretta durata turno (15–180s), limite velocità (`40%`, `75%`, `100%`) e IP Shelly.
+6. **Ripetitore video (`/camera.mjpg`, file `cameraRelay.ts`)**:
+   - Apre una sola connessione verso `http://<IP_PI>:8081/stream.mjpg` e ridistribuisce i fotogrammi a tutti i tablet.
+   - Stato in tempo reale su `http://<IP_SERVER>:8080/api/camera` (fotogrammi/s ricevuti dal Pi, tablet collegati, tablet bloccati). I log del container (`docker compose logs -f`) riportano collegamenti e scollegamenti di rover, video e tablet.
 
 ---
 
@@ -303,7 +309,7 @@ Il file completo si trova in `/raspberry_pi/robot_controller.py`. Punti chiave i
 - **`Transform(hflip=1, vflip=1)`**: rotazione hardware a 180° a zero carico CPU per compensare la camera montata capovolta.
 - **`MJPEGEncoder` + `FileOutput(stream_output)`**: codifica hardware/nativa di `Picamera2` senza conversioni RGB→PIL in Python.
 - **`controls.AfModeEnum.Continuous`**: abilita l'autofocus PDAF continuo specifico del sensore IMX708 (Camera Module 3 Wide).
-- **`ThreadingHTTPServer`**: consente a **tutti i 6 tablet** di aprire contemporaneamente `http://<IP_PI>:8081/stream.mjpg` senza blocchi.
+- **`ThreadingHTTPServer`**: serve `http://<IP_PI>:8081/stream.mjpg` al server centrale, che lo ridistribuisce ai tablet (si può aprire anche da un PC per prove).
 - **Watchdog 400ms**: arresto automatico dei motori in caso di assenza pacchetti.
 
 ### C. Avvio Automatico all'Accensione (`systemd`)
@@ -377,10 +383,10 @@ journalctl -u fermi_rover -f
 | Sintomo | Causa Probabile | Soluzione |
 |---|---|---|
 | **`Picamera2` non rileva la camera / errore `no cameras available`** | Cavo ribbon inserito al contrario, connettore non bloccato o Legacy Camera attiva | Spegni il Pi 3B, controlla che i contatti argentati guardino verso l'HDMI; verifica `camera_auto_detect=1` (o `dtoverlay=imx708`) in `/boot/firmware/config.txt` ed esegui `rpicam-hello --list-cameras`. |
-| **Il video si vede su 1 tablet ma si blocca sugli altri 5** | Firewall sul Pi o porta 8081 chiusa / vecchia versione non multi-thread | Assicurati di usare la versione aggiornata di `robot_controller.py` con `ThreadingHTTPServer` e verifica che i tablet raggiungano `http://<IP_PI>:8081/stream.mjpg`. |
+| **Nessun video su nessun tablet** | Rover non collegato al server, oppure il server non raggiunge la porta 8081 del Pi | In alto deve comparire `ROBOT: ONLINE` (altrimenti controlla `--server` nel servizio del Pi). Apri `http://<IP_SERVER>:8080/api/camera`: `upstreamConnected` deve essere `true` e `fps` maggiore di zero. |
 | **I motori ronzano ma non girano o il Pi si riavvia all'avvio motori** | Massa `GND` non condivisa tra Pi e L298N, oppure Pi alimentato dai 5V dell'L298N / velocità troppo bassa | Collega `GND` Pi ↔ `GND` L298N; usa un Power Bank separato per il Pi 3 B v1.2; aumenta il limite velocità dal Pannello Docenti da 40% a 75% se i motori richiedono più coppia di spunto. |
 | **Un motore gira al contrario rispetto al joystick** | Polarità dei due cavi del motore su `OUT1/OUT2` o `OUT3/OUT4` invertita | Inverti fisicamente i due fili del singolo motore sui morsetti dell'L298N. |
-| **Video bloccato su tutti i tablet dopo qualche minuto** | Wi-Fi del Pi saturo (troppi Mbps × 6 tablet) o risparmio energetico Wi-Fi attivo | I tablet ora rilevano da soli il blocco e si riconnettono in pochi secondi. Se succede spesso: verifica con `iw dev wlan0 get power_save` che sia `off`, riduci `--bitrate` (es. `2000000`) o `--fps` (es. `12`), oppure scendi a `--width 640 --height 360`. |
+| **Video bloccato su tutti i tablet dopo qualche minuto** | Wi-Fi del Pi saturo o risparmio energetico Wi-Fi attivo | Il server ridistribuisce il video, quindi il Pi ne invia una sola copia. Se succede ancora: guarda `fps` e `lastFrameAgeMs` su `http://<IP_SERVER>:8080/api/camera`, verifica con `iw dev wlan0 get power_save` che sia `off` e, se serve, riduci `--fps` (es. `15`). |
 | **Latenza alta o comandi a scatti su Pi 3 B v1.2** | Risparmio energetico Wi-Fi `wlan0` attivo sul Pi 3B o risoluzione video troppo alta | Esegui `sudo iw dev wlan0 set power_save off` e mantieni la risoluzione stream a `640x360` @ `24fps`. |
 | **Lo Shelly 1 mostra `SYNC ATTIVO` invece di `ONLINE (LAN)`** | IP dello Shelly diverso da `192.168.1.50` o Shelly Plus (Gen 2) | Apri il Pannello Docenti (🔒 PIN `fermi`) e inserisci l'IP corretto dello Shelly 1 nella LAN. |
 

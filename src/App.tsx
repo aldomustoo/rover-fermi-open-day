@@ -357,8 +357,9 @@ export default function App() {
             isMyTurn={isMyTurn}
             activePilotName={queueState.activePilotName}
             timeRemainingSec={queueState.timeRemainingSec}
-            // Solo l'IP: una breve riconnessione WebSocket del robot non deve riavviare il video
-            camStreamUrl={robotState.ip ? `http://${robotState.ip}:8081/stream.mjpg` : undefined}
+            // Video tramite il server (una sola copia dal Pi, vedi cameraRelay.ts).
+            // URL fisso: una breve riconnessione WebSocket del robot non riavvia il video
+            camStreamUrl={robotState.ip ? '/camera.mjpg' : undefined}
             leftMotorSpeed={leftMotorSpeed}
             rightMotorSpeed={rightMotorSpeed}
           />

@@ -3,6 +3,7 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
+import { createCameraRelay } from './cameraRelay';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -156,6 +157,18 @@ async function startServer() {
   const wss = new WebSocketServer({ server, path: '/ws' });
 
   app.use(express.json());
+
+  // Video: il server prende UNA sola copia dal Raspberry e la distribuisce ai tablet
+  // (vedi cameraRelay.ts). I tablet non si collegano più direttamente al Pi.
+  const cameraRelay = createCameraRelay({
+    getRobotIp: () => robotState.ip,
+    camPort: parseInt(process.env.ROBOT_CAM_PORT || '8081', 10) || 8081,
+  });
+  app.get('/camera.mjpg', (req, res) => cameraRelay.handleViewer(req, res));
+  app.get('/api/camera', (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(cameraRelay.status());
+  });
 
   // Broadcast helper
   function broadcast(event: string, payload: unknown, excludeWs?: WebSocket) {
@@ -399,6 +412,9 @@ async function startServer() {
     const clientIp = rawIp.replace(/^::ffff:/, '');
 
     if (role === 'robot') {
+      if (robotWs && robotWs !== ws && robotWs.readyState === WebSocket.OPEN) {
+        console.log(`[robot] nuova connessione del rover da ${clientIp}: sostituisce quella precedente`);
+      }
       robotWs = ws;
       robotState.connected = true;
       robotState.ip = clientIp;
@@ -408,6 +424,7 @@ async function startServer() {
         ws.send(JSON.stringify({ type: 'calibration', ...motorCalibration }));
       }
 
+      console.log(`[robot] rover collegato da ${clientIp}`);
       broadcast('robot:status', { connected: true, ip: clientIp });
 
       ws.on('message', (data) => {
@@ -435,6 +452,7 @@ async function startServer() {
 
       ws.on('close', () => {
         if (robotWs === ws) {
+          console.log(`[robot] rover ${clientIp} scollegato`);
           robotWs = null;
           robotState.connected = false;
           broadcast('robot:status', { connected: false });
@@ -614,6 +632,7 @@ async function startServer() {
 
   const shutdown = async () => {
     try {
+      cameraRelay.close();
       wss.close();
       server.close();
       if (viteInstance) {
