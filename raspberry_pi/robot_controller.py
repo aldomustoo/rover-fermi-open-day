@@ -342,52 +342,141 @@ class StreamingOutput(io.BufferedIOBase):
 stream_output = StreamingOutput()
 
 
+# ------------------------------------------------------------------------------
+# Registro client stream: evita le connessioni "fantasma" che saturano il Wi-Fi.
+# Quando un tablet ricarica la pagina o si riconnette, la vecchia connessione TCP
+# spesso resta aperta lato Pi (il tablet non manda mai FIN/RST): continuerebbe a
+# ricevere video finché il tablet non spegne il Wi-Fi. Qui ogni nuova connessione
+# dallo stesso IP chiude subito le più vecchie oltre il limite consentito.
+# ------------------------------------------------------------------------------
+STREAM_MAX_PER_IP = 2        # 2 = permette una seconda scheda/finestra sullo stesso dispositivo
+STREAM_MAX_TOTAL = 12        # limite globale di sicurezza per il Pi 3B
+STREAM_SNDBUF_BYTES = 64 * 1024   # buffer TCP piccolo: si scartano frame invece di accumulare secondi di ritardo
+STREAM_WRITE_TIMEOUT_S = 4.0      # client che non riceve nulla per 4s = connessione morta
+STREAM_TCP_USER_TIMEOUT_MS = 6000 # dati non confermati per 6s = peer sparito (tablet in standby / fuori copertura)
+
+_TCP_USER_TIMEOUT = getattr(socket, "TCP_USER_TIMEOUT", 18)  # 18 = valore Linux
+
+
+class StreamClientRegistry:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.clients = []  # lista di dict {id, ip, sock, kicked}
+        self.next_id = 0
+
+    def register(self, ip, sock):
+        to_kick = []
+        with self.lock:
+            self.next_id += 1
+            client = {"id": self.next_id, "ip": ip, "sock": sock, "kicked": threading.Event()}
+            self.clients.append(client)
+            same_ip = [c for c in self.clients if c["ip"] == ip]
+            if len(same_ip) > STREAM_MAX_PER_IP:
+                to_kick.extend(same_ip[:len(same_ip) - STREAM_MAX_PER_IP])
+            overflow = len(self.clients) - STREAM_MAX_TOTAL
+            if overflow > 0:
+                for c in self.clients:
+                    if overflow <= 0:
+                        break
+                    if c is not client and c not in to_kick:
+                        to_kick.append(c)
+                        overflow -= 1
+            total = len(self.clients)
+        for c in to_kick:
+            self._kick(c)
+        logging.info(f"Stream video: nuovo client {ip} (client attivi: {total - len(to_kick)})")
+        return client
+
+    def unregister(self, client):
+        with self.lock:
+            if client in self.clients:
+                self.clients.remove(client)
+            total = len(self.clients)
+        logging.info(f"Stream video: client {client['ip']} disconnesso (client attivi: {total})")
+
+    @staticmethod
+    def _kick(client):
+        client["kicked"].set()
+        try:
+            # Sblocca subito un'eventuale write() bloccata sulla vecchia connessione
+            client["sock"].shutdown(socket.SHUT_RDWR)
+        except Exception:
+            pass
+
+
+stream_registry = StreamClientRegistry()
+
+
 class ReuseThreadingHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = 16
 
 
 class MJPEGStreamHandler(BaseHTTPRequestHandler):
+    # HTTP/1.0: ogni stream usa la propria connessione e viene chiusa a fine stream
+    protocol_version = "HTTP/1.0"
+
     def do_GET(self):
         path = self.path.split('?', 1)[0]
         if path in ['/stream.mjpg', '/stream', '/']:
+            sock = self.connection
+            for level, opt, val in (
+                (socket.IPPROTO_TCP, socket.TCP_NODELAY, 1),
+                (socket.SOL_SOCKET, socket.SO_SNDBUF, STREAM_SNDBUF_BYTES),
+                (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),
+                (socket.IPPROTO_TCP, _TCP_USER_TIMEOUT, STREAM_TCP_USER_TIMEOUT_MS),
+            ):
+                try:
+                    sock.setsockopt(level, opt, val)
+                except Exception:
+                    pass
             try:
-                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                self.connection.settimeout(3.0)
+                sock.settimeout(STREAM_WRITE_TIMEOUT_S)
             except Exception:
                 pass
-            self.send_response(200)
-            self.send_header('Age', '0')
-            self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate, private')
-            self.send_header('Pragma', 'no-cache')
-            self.send_header('Access-Control-Allow-Origin', '*')
-            self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=FRAME')
-            self.end_headers()
-            last_sent_id = -1
+
+            client = stream_registry.register(self.client_address[0], sock)
             try:
-                while True:
+                self.send_response(200)
+                self.send_header('Age', '0')
+                self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate, private')
+                self.send_header('Pragma', 'no-cache')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.send_header('Connection', 'close')
+                self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=FRAME')
+                self.end_headers()
+                last_sent_id = -1
+                while not client["kicked"].is_set():
                     with stream_output.condition:
                         if stream_output.frame_id == last_sent_id or stream_output.frame is None:
                             stream_output.condition.wait(timeout=2.0)
                         if stream_output.frame is None or stream_output.frame_id == last_sent_id:
                             continue
+                        # Sempre l'ultimo frame disponibile: i client lenti saltano frame
+                        # invece di accumulare ritardo
                         frame = stream_output.frame
                         last_sent_id = stream_output.frame_id
-                    self.wfile.write(b'--FRAME\r\n')
-                    self.send_header('Content-Type', 'image/jpeg')
-                    self.send_header('Content-Length', str(len(frame)))
-                    self.end_headers()
+                    header = (
+                        b'--FRAME\r\nContent-Type: image/jpeg\r\nContent-Length: '
+                        + str(len(frame)).encode('ascii') + b'\r\n\r\n'
+                    )
+                    self.wfile.write(header)
                     self.wfile.write(frame)
                     self.wfile.write(b'\r\n')
                     self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, TimeoutError, socket.timeout, Exception):
+            except Exception:
                 pass
+            finally:
+                stream_registry.unregister(client)
+                self.close_connection = True
         elif path == '/snapshot.jpg':
             frame = stream_output.frame
             if frame:
                 self.send_response(200)
                 self.send_header('Content-Type', 'image/jpeg')
                 self.send_header('Content-Length', str(len(frame)))
+                self.send_header('Cache-Control', 'no-store')
                 self.send_header('Access-Control-Allow-Origin', '*')
                 self.end_headers()
                 self.wfile.write(frame)
@@ -405,8 +494,8 @@ class MJPEGStreamHandler(BaseHTTPRequestHandler):
 def start_camera_capture(
     width=960,
     height=540,
-    fps=20,
-    bitrate=5500000,
+    fps=15,
+    bitrate=2500000,
     encoder_type="mjpeg",
     jpeg_quality=80,
     rotate_180=False,
@@ -418,8 +507,9 @@ def start_camera_capture(
     su Raspberry Pi 3 B v1.2 (32-bit):
     - Forza il readout sensore full-FOV 2x2 binned (2304x1296) per evitare il crop
       centrale 1536x864 e raccogliere più luce con meno rumore.
-    - Risoluzione 960x540 (qHD 16:9) @ 20fps con bitrate 5.5 Mbps: ~34 KB/frame,
-      immagine nitida senza blocchi di compressione.
+    - Risoluzione 960x540 (qHD 16:9) @ 15fps con bitrate 2.5 Mbps: ~21 KB/frame.
+      Con 6 tablet sono ~15 Mbps totali, sostenibili dal Wi-Fi 2.4 GHz del Pi 3B
+      (a 5.5 Mbps x 6 = 33 Mbps il Wi-Fi si saturava e lo stream si bloccava).
     - Esposizione Normal + anti-sfarfallio 50Hz per interni scolastici puliti.
     - Fuoco fisso iperfocale (0.5 diottrie = ~2m -> nitido da ~65cm a infinito).
     """
@@ -645,7 +735,9 @@ def run_websocket_client(server_url: str, motor_driver: L298NMotorDriver):
                 on_error=on_error,
                 on_close=on_close
             )
-            active_ws_app.run_forever(ping_interval=3, ping_timeout=2)
+            # Timeout ping tollerante: con Wi-Fi carico 2s causavano riconnessioni a raffica.
+            # La sicurezza motori resta garantita dal watchdog indipendente (700ms).
+            active_ws_app.run_forever(ping_interval=5, ping_timeout=4)
 
         except Exception as e:
             if not stop_event.is_set():
@@ -668,8 +760,8 @@ def main():
     parser.add_argument("--cam-port", type=int, default=8081, help="Porta HTTP stream MJPEG telecamera CSI")
     parser.add_argument("--width", type=int, default=960, help="Larghezza video (default 960 per 16:9 Wide nitido)")
     parser.add_argument("--height", type=int, default=540, help="Altezza video (default 540 per 16:9 Wide nitido)")
-    parser.add_argument("--fps", type=int, default=20, help="Frame rate video (default 20fps)")
-    parser.add_argument("--bitrate", type=int, default=5500000, help="Bitrate MJPEG hardware in bps (default 5500000 = 5.5 Mbps)")
+    parser.add_argument("--fps", type=int, default=15, help="Frame rate video (default 15fps)")
+    parser.add_argument("--bitrate", type=int, default=2500000, help="Bitrate MJPEG hardware in bps PER TABLET (default 2500000 = 2.5 Mbps; x6 tablet = 15 Mbps)")
     parser.add_argument("--encoder", choices=["mjpeg", "jpeg"], default="mjpeg", help="Encoder video: mjpeg hardware (default) o jpeg qualità costante")
     parser.add_argument("--jpeg-quality", type=int, default=80, help="Qualità JPEG 40-95 usata con --encoder jpeg (default 80)")
     parser.add_argument("--rotate-180", action="store_true", dest="rotate_180", default=False, help="Abilita rotazione 180° se la camera è capovolta (default: dritta)")

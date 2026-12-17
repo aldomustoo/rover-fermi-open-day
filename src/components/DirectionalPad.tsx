@@ -112,110 +112,55 @@ export const DirectionalPad: React.FC<DirectionalPadProps> = ({
     };
   }, [enabled]);
 
+  const padButton = (dir: 'forward' | 'backward' | 'left' | 'right', label: string, Icon: typeof ArrowUp) => (
+    <button
+      type="button"
+      disabled={!enabled}
+      onPointerDown={(e) => startMove(dir, e)}
+      onPointerUp={endMove}
+      onPointerCancel={endMove}
+      aria-label={label}
+      title={label}
+      className={`rounded-[6px] border-2 flex items-center justify-center touch-none select-none ${
+        activeBtn === dir
+          ? 'bg-signal border-ink text-ink'
+          : enabled
+          ? 'bg-ink border-ink text-white cursor-pointer'
+          : 'bg-rule border-rule text-plate'
+      }`}
+    >
+      <Icon className="w-7 h-7" aria-hidden />
+    </button>
+  );
+
   return (
-    <div className="flex flex-col items-center justify-center">
-      <div className="flex items-center gap-1.5 text-xs font-mono text-slate-400 mb-2">
-        <span className="font-semibold uppercase tracking-wider">Tasti Direzionali</span>
-      </div>
-
-      <div className="grid grid-cols-3 gap-2 w-36 h-36 sm:w-40 sm:h-40">
-        {/* Row 1: Forward in center */}
+    <div className="flex flex-col items-center">
+      <div className="grid grid-cols-3 gap-2 w-48 h-48">
         <div />
-        <button
-          type="button"
-          disabled={!enabled}
-          onPointerDown={(e) => startMove('forward', e)}
-          onPointerUp={endMove}
-          onPointerCancel={endMove}
-          className={`rounded-xl border flex flex-col items-center justify-center transition touch-none select-none cursor-pointer ${
-            activeBtn === 'forward'
-              ? 'bg-emerald-500 text-slate-950 border-emerald-400 shadow-lg shadow-emerald-500/40 scale-95'
-              : enabled
-              ? 'bg-slate-800/80 hover:bg-slate-700 text-cyan-300 border-slate-700'
-              : 'bg-slate-900/50 text-slate-600 border-slate-800 cursor-not-allowed'
-          }`}
-          title="Avanti (W / ↑)"
-        >
-          <ArrowUp className="w-6 h-6" />
-        </button>
+        {padButton('forward', 'Avanti (W o freccia su)', ArrowUp)}
         <div />
-
-        {/* Row 2: Left, Stop/Center, Right */}
-        <button
-          type="button"
-          disabled={!enabled}
-          onPointerDown={(e) => startMove('left', e)}
-          onPointerUp={endMove}
-          onPointerCancel={endMove}
-          className={`rounded-xl border flex flex-col items-center justify-center transition touch-none select-none cursor-pointer ${
-            activeBtn === 'left'
-              ? 'bg-emerald-500 text-slate-950 border-emerald-400 shadow-lg shadow-emerald-500/40 scale-95'
-              : enabled
-              ? 'bg-slate-800/80 hover:bg-slate-700 text-cyan-300 border-slate-700'
-              : 'bg-slate-900/50 text-slate-600 border-slate-800 cursor-not-allowed'
-          }`}
-          title="Ruota Sinistra (A / ←)"
-        >
-          <ArrowLeft className="w-6 h-6" />
-        </button>
-
+        {padButton('left', 'Ruota a sinistra (A o freccia sinistra)', ArrowLeft)}
         <button
           type="button"
           disabled={!enabled}
           onClick={() => endMove()}
-          className={`rounded-xl border flex flex-col items-center justify-center transition active:scale-95 touch-none select-none ${
-            enabled
-              ? 'bg-rose-950/60 hover:bg-rose-900/80 text-rose-400 border-rose-800/60 cursor-pointer'
-              : 'bg-slate-900/50 text-slate-700 border-slate-800 cursor-not-allowed'
+          aria-label="Ferma i motori (barra spaziatrice)"
+          title="Ferma i motori (barra spaziatrice)"
+          className={`rounded-[6px] border-2 flex items-center justify-center ${
+            enabled ? 'bg-plate border-ink text-stop cursor-pointer' : 'bg-plate border-rule text-rule'
           }`}
-          title="Stop Motori (Spazio)"
         >
-          <Square className="w-5 h-5 fill-current" />
+          <Square className="w-5 h-5 fill-current" aria-hidden />
         </button>
-
-        <button
-          type="button"
-          disabled={!enabled}
-          onPointerDown={(e) => startMove('right', e)}
-          onPointerUp={endMove}
-          onPointerCancel={endMove}
-          className={`rounded-xl border flex flex-col items-center justify-center transition touch-none select-none cursor-pointer ${
-            activeBtn === 'right'
-              ? 'bg-emerald-500 text-slate-950 border-emerald-400 shadow-lg shadow-emerald-500/40 scale-95'
-              : enabled
-              ? 'bg-slate-800/80 hover:bg-slate-700 text-cyan-300 border-slate-700'
-              : 'bg-slate-900/50 text-slate-600 border-slate-800 cursor-not-allowed'
-          }`}
-          title="Ruota Destra (D / →)"
-        >
-          <ArrowRight className="w-6 h-6" />
-        </button>
-
-        {/* Row 3: Backward in center */}
+        {padButton('right', 'Ruota a destra (D o freccia destra)', ArrowRight)}
         <div />
-        <button
-          type="button"
-          disabled={!enabled}
-          onPointerDown={(e) => startMove('backward', e)}
-          onPointerUp={endMove}
-          onPointerCancel={endMove}
-          className={`rounded-xl border flex flex-col items-center justify-center transition touch-none select-none cursor-pointer ${
-            activeBtn === 'backward'
-              ? 'bg-emerald-500 text-slate-950 border-emerald-400 shadow-lg shadow-emerald-500/40 scale-95'
-              : enabled
-              ? 'bg-slate-800/80 hover:bg-slate-700 text-cyan-300 border-slate-700'
-              : 'bg-slate-900/50 text-slate-600 border-slate-800 cursor-not-allowed'
-          }`}
-          title="Indietro (S / ↓)"
-        >
-          <ArrowDown className="w-6 h-6" />
-        </button>
+        {padButton('backward', 'Indietro (S o freccia giù)', ArrowDown)}
         <div />
       </div>
 
-      <span className="text-[11px] font-mono text-slate-500 mt-2">
-        {enabled ? 'Tieni premuto (o WASD / Frecce)' : 'Comandi in standby'}
-      </span>
+      <p className="mt-3 text-sm text-muted text-center">
+        {enabled ? 'Tieni premuto un tasto per muoverti' : 'Si attiva quando è il tuo turno'}
+      </p>
     </div>
   );
 };

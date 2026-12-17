@@ -293,7 +293,8 @@ python3 robot_controller.py --server ws://192.168.1.100:8080 --cam-port 8081
 Parametri opzionali supportati da `robot_controller.py`:
 - `--server`: URL WebSocket del server centrale (default `ws://192.168.1.100:8080`)
 - `--cam-port`: Porta dello stream MJPEG (default `8081`)
-- `--width` / `--height` / `--fps`: Risoluzione e FPS Camera 3 Wide (default `640` x `360` a `24` fps — formato 16:9 nativo IMX708 che conserva tutto il grandangolo 120° senza appesantire la CPU 32-bit del Pi 3B)
+- `--width` / `--height` / `--fps`: Risoluzione e FPS Camera 3 Wide (default `960` x `540` a `15` fps — formato 16:9 nativo IMX708 che conserva tutto il grandangolo 120°)
+- `--bitrate`: bitrate MJPEG **per ogni tablet** (default `2500000` = 2,5 Mbps). Il Pi invia una copia dello stream a ciascun tablet: con 6 tablet sono ~15 Mbps, già vicini al limite del Wi-Fi 2,4 GHz del Pi 3B. Non superare ~3 Mbps con 6 tablet, altrimenti il Wi-Fi si satura e il video si blocca
 - `--no-rotate-180`: Di default la camera è ruotata di **180°** via hardware (`Transform(hflip=1, vflip=1)`) per montaggio capovolto; usa questo flag se in futuro la monti dritta
 - `--ena`, `--in1`, `--in2`, `--enb`, `--in3`, `--in4`: Override pin GPIO BCM se cablati diversamente
 
@@ -327,7 +328,7 @@ Wants=network-online.target
 Type=simple
 User=pi
 WorkingDirectory=/home/pi/fermi_rover
-ExecStartPre=-/sbin/iw dev wlan0 set power_save off
+ExecStartPre=-+/sbin/iw dev wlan0 set power_save off
 ExecStart=/usr/bin/python3 /home/pi/fermi_rover/robot_controller.py --server ws://192.168.1.100:8080 --cam-port 8081
 Restart=always
 RestartSec=3
@@ -379,6 +380,7 @@ journalctl -u fermi_rover -f
 | **Il video si vede su 1 tablet ma si blocca sugli altri 5** | Firewall sul Pi o porta 8081 chiusa / vecchia versione non multi-thread | Assicurati di usare la versione aggiornata di `robot_controller.py` con `ThreadingHTTPServer` e verifica che i tablet raggiungano `http://<IP_PI>:8081/stream.mjpg`. |
 | **I motori ronzano ma non girano o il Pi si riavvia all'avvio motori** | Massa `GND` non condivisa tra Pi e L298N, oppure Pi alimentato dai 5V dell'L298N / velocità troppo bassa | Collega `GND` Pi ↔ `GND` L298N; usa un Power Bank separato per il Pi 3 B v1.2; aumenta il limite velocità dal Pannello Docenti da 40% a 75% se i motori richiedono più coppia di spunto. |
 | **Un motore gira al contrario rispetto al joystick** | Polarità dei due cavi del motore su `OUT1/OUT2` o `OUT3/OUT4` invertita | Inverti fisicamente i due fili del singolo motore sui morsetti dell'L298N. |
+| **Video bloccato su tutti i tablet dopo qualche minuto** | Wi-Fi del Pi saturo (troppi Mbps × 6 tablet) o risparmio energetico Wi-Fi attivo | I tablet ora rilevano da soli il blocco e si riconnettono in pochi secondi. Se succede spesso: verifica con `iw dev wlan0 get power_save` che sia `off`, riduci `--bitrate` (es. `2000000`) o `--fps` (es. `12`), oppure scendi a `--width 640 --height 360`. |
 | **Latenza alta o comandi a scatti su Pi 3 B v1.2** | Risparmio energetico Wi-Fi `wlan0` attivo sul Pi 3B o risoluzione video troppo alta | Esegui `sudo iw dev wlan0 set power_save off` e mantieni la risoluzione stream a `640x360` @ `24fps`. |
 | **Lo Shelly 1 mostra `SYNC ATTIVO` invece di `ONLINE (LAN)`** | IP dello Shelly diverso da `192.168.1.50` o Shelly Plus (Gen 2) | Apri il Pannello Docenti (🔒 PIN `fermi`) e inserisci l'IP corretto dello Shelly 1 nella LAN. |
 
