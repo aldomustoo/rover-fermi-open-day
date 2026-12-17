@@ -157,14 +157,60 @@ async function startServer() {
 
   app.use(express.json());
 
-  // Broadcast helper
-  function broadcast(event: string, payload: unknown, excludeWs?: WebSocket) {
-    const message = JSON.stringify({ event, payload, timestamp: Date.now() });
-    wss.clients.forEach((client) => {
-      if (client !== excludeWs && client.readyState === WebSocket.OPEN) {
-        client.send(message);
+  // Heartbeat a livello di protocollo WebSocket: rileva e chiude le connessioni "zombie"
+  // (tablet in standby, fuori copertura, Wi-Fi caduto senza FIN/RST). Senza questo il
+  // server continuerebbe a considerarle aperte: il pilota non perde mai il turno e i
+  // messaggi si accumulano in memoria.
+  const HEARTBEAT_INTERVAL_MS = 10000;
+  const MAX_BUFFERED_BYTES = 512 * 1024;
+  const aliveSockets = new WeakSet<WebSocket>();
+  const heartbeatTimer = setInterval(() => {
+    wss.clients.forEach((ws) => {
+      if (!aliveSockets.has(ws)) {
+        ws.terminate();
+        return;
+      }
+      aliveSockets.delete(ws);
+      try {
+        ws.ping();
+      } catch {
+        ws.terminate();
       }
     });
+  }, HEARTBEAT_INTERVAL_MS);
+  wss.on('close', () => clearInterval(heartbeatTimer));
+
+  // Broadcast helper: solo verso i tablet (il robot non usa questi eventi e il suo
+  // Wi-Fi deve restare libero per il video)
+  function broadcast(event: string, payload: unknown, excludeWs?: WebSocket) {
+    const message = JSON.stringify({ event, payload, timestamp: Date.now() });
+    clients.forEach(({ ws: client }) => {
+      if (client === excludeWs || client.readyState !== WebSocket.OPEN) return;
+      // Client che non riceve più nulla: chiuderlo invece di accumulare dati in memoria
+      if (client.bufferedAmount > MAX_BUFFERED_BYTES) {
+        client.terminate();
+        return;
+      }
+      client.send(message);
+    });
+  }
+
+  // Telemetria motori verso i tablet: max 10 aggiornamenti/s (l'ultimo valore arriva sempre)
+  let telemetryTimer: NodeJS.Timeout | null = null;
+  let pendingTelemetry: { left: number; right: number; pilotId: string } | null = null;
+  let lastTelemetryAt = 0;
+  function broadcastDriveTelemetry(payload: { left: number; right: number; pilotId: string }) {
+    pendingTelemetry = payload;
+    if (telemetryTimer) return;
+    const wait = Math.max(0, 100 - (Date.now() - lastTelemetryAt));
+    telemetryTimer = setTimeout(() => {
+      telemetryTimer = null;
+      lastTelemetryAt = Date.now();
+      if (pendingTelemetry) {
+        broadcast('drive:telemetry', pendingTelemetry);
+        pendingTelemetry = null;
+      }
+    }, wait);
   }
 
   function getFullBroadcastState() {
@@ -203,7 +249,9 @@ async function startServer() {
       robotWs.send(JSON.stringify({ type: 'drive', left: 0, right: 0, reason: 'turn_ended' }));
     }
 
-    if (queueState.queue.length > 0) {
+    // Con il rover spento/scollegato nessuno prende la guida: la coda resta in attesa
+    // e riparte da sola quando il rover si ricollega
+    if (queueState.queue.length > 0 && robotState.connected) {
       const nextUser = queueState.queue.shift()!;
       queueState.activePilotId = nextUser.id;
       queueState.activePilotName = nextUser.name;
@@ -216,9 +264,9 @@ async function startServer() {
     broadcast('state:update', getFullBroadcastState());
   }
 
-  // Countdown timer loop
+  // Countdown timer loop (in pausa se il rover è scollegato: il pilota non perde il turno)
   setInterval(() => {
-    if (queueState.activePilotId) {
+    if (queueState.activePilotId && robotState.connected) {
       queueState.timeRemainingSec -= 1;
       if (queueState.timeRemainingSec <= 0) {
         nextTurn();
@@ -347,7 +395,7 @@ async function startServer() {
     if (robotWs && robotWs.readyState === WebSocket.OPEN) {
       robotWs.send(JSON.stringify({ type: 'drive', left: l, right: r, timestamp: Date.now() }));
     }
-    broadcast('drive:telemetry', { left: l, right: r, pilotId: 'teacher-test' });
+    broadcastDriveTelemetry({ left: l, right: r, pilotId: 'teacher-test' });
 
     if (l !== 0 || r !== 0) {
       if (dur > 450) {
@@ -363,7 +411,7 @@ async function startServer() {
         if (robotWs && robotWs.readyState === WebSocket.OPEN) {
           robotWs.send(JSON.stringify({ type: 'drive', left: 0, right: 0, timestamp: Date.now() }));
         }
-        broadcast('drive:telemetry', { left: 0, right: 0, pilotId: 'teacher-test' });
+        broadcastDriveTelemetry({ left: 0, right: 0, pilotId: 'teacher-test' });
       }, dur);
       testMotorTimers.push(stopTimer);
     }
@@ -398,7 +446,16 @@ async function startServer() {
     const rawIp = req.socket.remoteAddress || 'unknown';
     const clientIp = rawIp.replace(/^::ffff:/, '');
 
+    // Heartbeat: qualsiasi pong o messaggio ricevuto = connessione viva
+    aliveSockets.add(ws);
+    ws.on('pong', () => aliveSockets.add(ws));
+    ws.on('message', () => aliveSockets.add(ws));
+
     if (role === 'robot') {
+      // Il robot si è riconnesso: la vecchia connessione è sicuramente morta
+      if (robotWs && robotWs !== ws) {
+        robotWs.terminate();
+      }
       robotWs = ws;
       robotState.connected = true;
       robotState.ip = clientIp;
@@ -409,6 +466,12 @@ async function startServer() {
       }
 
       broadcast('robot:status', { connected: true, ip: clientIp });
+      // Rover tornato: se c'era gente in coda in attesa, il primo prende la guida
+      if (!queueState.activePilotId && queueState.queue.length > 0) {
+        nextTurn();
+      } else {
+        broadcast('state:update', getFullBroadcastState());
+      }
 
       ws.on('message', (data) => {
         try {
@@ -437,7 +500,10 @@ async function startServer() {
         if (robotWs === ws) {
           robotWs = null;
           robotState.connected = false;
+          robotState.lastCommand = { left: 0, right: 0, timestamp: Date.now() };
           broadcast('robot:status', { connected: false });
+          broadcastDriveTelemetry({ left: 0, right: 0, pilotId: queueState.activePilotId || 'robot-offline' });
+          broadcast('state:update', getFullBroadcastState());
         }
       });
 
@@ -454,6 +520,12 @@ async function startServer() {
       lastPing: Date.now(),
     };
 
+    // Stesso tablet che si riconnette (Wi-Fi saltato, pagina ricaricata): chiude la vecchia
+    // connessione. Mantiene turno e posto in coda, che sono legati al tabletId.
+    const previous = clients.get(tabletId);
+    if (previous && previous.ws !== ws) {
+      previous.ws.terminate();
+    }
     clients.set(tabletId, tablet);
 
     // Send initial full state to newly connected tablet
@@ -488,6 +560,11 @@ async function startServer() {
         // Join Queue Request
         if (msg.event === 'queue:join') {
           if (queueState.activePilotId === tabletId) return;
+          // Rover spento o non collegato: niente guida e niente coda
+          if (!robotState.connected) {
+            ws.send(JSON.stringify({ event: 'queue:rejected', payload: { reason: 'robot_offline' } }));
+            return;
+          }
           const alreadyInQueue = queueState.queue.some((q) => q.id === tabletId);
           if (!alreadyInQueue) {
             if (!queueState.activePilotId) {
@@ -516,8 +593,8 @@ async function startServer() {
 
         // Motor Driving Command (Only accepted if sender is active pilot!)
         if (msg.event === 'drive:command') {
-          if (queueState.activePilotId !== tabletId) {
-            // Not authorized to steer right now!
+          if (queueState.activePilotId !== tabletId || !robotState.connected) {
+            // Not authorized to steer right now (or rover offline)!
             return;
           }
 
@@ -537,7 +614,7 @@ async function startServer() {
           }
 
           // Echo to tablets for HUD telemetry visualization
-          broadcast('drive:telemetry', { left, right, pilotId: tabletId });
+          broadcastDriveTelemetry({ left, right, pilotId: tabletId });
           return;
         }
 
@@ -547,7 +624,7 @@ async function startServer() {
           if (robotWs && robotWs.readyState === WebSocket.OPEN) {
             robotWs.send(JSON.stringify({ type: 'drive', left: 0, right: 0 }));
           }
-          broadcast('drive:telemetry', { left: 0, right: 0, pilotId: tabletId });
+          broadcastDriveTelemetry({ left: 0, right: 0, pilotId: tabletId });
         }
       } catch (err) {
         console.error('WS Error:', err);
@@ -555,6 +632,9 @@ async function startServer() {
     });
 
     ws.on('close', () => {
+      // Connessione vecchia sostituita da una riconnessione dello stesso tablet:
+      // non deve cancellare il nuovo client né fargli perdere turno/coda
+      if (clients.get(tabletId)?.ws !== ws) return;
       clients.delete(tabletId);
       // If the active pilot disconnects, pass turn immediately
       if (queueState.activePilotId === tabletId) {

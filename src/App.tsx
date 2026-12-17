@@ -83,6 +83,8 @@ export default function App() {
   const [isTeacherModalOpen, setIsTeacherModalOpen] = useState(false);
 
   const isMyTurn = queueState.activePilotId === myTabletId;
+  // Comandi attivi solo nel proprio turno e con il rover collegato
+  const canDrive = isMyTurn && robotState.connected;
   const prevIsMyTurn = useRef(isMyTurn);
   const activeDriveRef = useRef<{ left: number; right: number }>({ left: 0, right: 0 });
 
@@ -101,24 +103,63 @@ export default function App() {
     }
   }, [isMyTurn, queueState.timeRemainingSec]);
 
+  // Il nome serve solo all'apertura della connessione: i cambi successivi viaggiano
+  // con 'name:update', senza dover riaprire il WebSocket
+  const myTabletNameRef = useRef(myTabletName);
+  myTabletNameRef.current = myTabletName;
+
   // WebSocket connection management
   useEffect(() => {
-    let reconnectTimeout: NodeJS.Timeout;
-    let pingInterval: NodeJS.Timeout;
+    let disposed = false;
+    let reconnectTimeout: ReturnType<typeof setTimeout> | undefined;
+    let pingInterval: ReturnType<typeof setInterval> | undefined;
+    let lastMessageAt = 0;
+    // Nessun messaggio dal server per questo tempo = connessione bloccata (Wi-Fi saltato
+    // senza chiusura TCP): il browser non se ne accorgerebbe per minuti
+    const DEAD_CONNECTION_MS = 9000;
+
+    const scheduleReconnect = () => {
+      clearInterval(pingInterval);
+      setWsConnected(false);
+      if (disposed) return;
+      clearTimeout(reconnectTimeout);
+      reconnectTimeout = setTimeout(connect, 2000);
+    };
 
     const connect = () => {
+      if (disposed) return;
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${protocol}//${window.location.host}/ws?role=tablet&tabletId=${myTabletId}&name=${encodeURIComponent(
-        myTabletName
+        myTabletNameRef.current
       )}`;
 
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
+      // Abbandona subito una connessione bloccata, senza aspettare la chiusura TCP
+      const abandon = () => {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onclose = null;
+        ws.onerror = null;
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+        if (wsRef.current === ws) wsRef.current = null;
+      };
+
       ws.onopen = () => {
         setWsConnected(true);
-        // Start ping interval
+        lastMessageAt = Date.now();
+        clearInterval(pingInterval);
         pingInterval = setInterval(() => {
+          if (Date.now() - lastMessageAt > DEAD_CONNECTION_MS) {
+            abandon();
+            scheduleReconnect();
+            return;
+          }
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ event: 'ping', time: Date.now() }));
           }
@@ -126,6 +167,7 @@ export default function App() {
       };
 
       ws.onmessage = (event) => {
+        lastMessageAt = Date.now();
         try {
           const data = JSON.parse(event.data);
 
@@ -186,9 +228,8 @@ export default function App() {
       };
 
       ws.onclose = () => {
-        setWsConnected(false);
-        clearInterval(pingInterval);
-        reconnectTimeout = setTimeout(connect, 2000);
+        if (wsRef.current === ws) wsRef.current = null;
+        scheduleReconnect();
       };
 
       ws.onerror = () => {
@@ -199,68 +240,106 @@ export default function App() {
     connect();
 
     return () => {
+      // disposed impedisce che la chiusura qui sotto programmi una riconnessione
+      // (prima ogni cambio nome lasciava una seconda connessione aperta per sempre)
+      disposed = true;
       clearTimeout(reconnectTimeout);
       clearInterval(pingInterval);
-      if (wsRef.current) {
-        wsRef.current.close();
+      const ws = wsRef.current;
+      if (ws) {
+        ws.onclose = null;
+        ws.onerror = null;
+        ws.onmessage = null;
+        ws.close();
+        wsRef.current = null;
       }
     };
-  }, [myTabletId, myTabletName]);
+  }, [myTabletId]);
+
+  // Invio comandi motori limitato: il joystick genera 60-120 eventi/s, ognuno inoltrato
+  // al robot e ritrasmesso a tutti i tablet. 20 comandi/s bastano e liberano il Wi-Fi.
+  const DRIVE_SEND_INTERVAL_MS = 50;
+  const lastSentDriveRef = useRef({ left: 0, right: 0, at: 0 });
+  const driveTrailingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const sendDrive = useCallback((left: number, right: number) => {
+    lastSentDriveRef.current = { left, right, at: performance.now() };
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(
+        JSON.stringify({
+          event: 'drive:command',
+          left,
+          right,
+        })
+      );
+    }
+  }, []);
+
+  const clearDriveTrailing = () => {
+    if (driveTrailingTimerRef.current) {
+      clearTimeout(driveTrailingTimerRef.current);
+      driveTrailingTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => clearDriveTrailing, []);
 
   // Keepalive continuo (ogni 150ms) mentre il pilota tiene premuto il joystick o un tasto
   useEffect(() => {
     if (!isMyTurn) {
       activeDriveRef.current = { left: 0, right: 0 };
+      lastSentDriveRef.current = { left: 0, right: 0, at: 0 };
+      clearDriveTrailing();
       return;
     }
     const interval = setInterval(() => {
       const { left, right } = activeDriveRef.current;
-      if ((left !== 0 || right !== 0) && wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(
-          JSON.stringify({
-            event: 'drive:command',
-            left,
-            right,
-          })
-        );
+      if (left !== 0 || right !== 0) {
+        sendDrive(left, right);
       }
     }, 150);
     return () => clearInterval(interval);
-  }, [isMyTurn]);
+  }, [isMyTurn, sendDrive]);
 
   // Actions
   const handleDriveCommand = useCallback(
     (left: number, right: number) => {
+      const prev = activeDriveRef.current;
       activeDriveRef.current = { left, right };
-      setLeftMotorSpeed(left);
-      setRightMotorSpeed(right);
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        wsRef.current.send(
-          JSON.stringify({
-            event: 'drive:command',
-            left,
-            right,
-          })
-        );
+      if (prev.left !== left || prev.right !== right) {
+        setLeftMotorSpeed(left);
+        setRightMotorSpeed(right);
+      }
+
+      const last = lastSentDriveRef.current;
+      if (last.left === left && last.right === right) return;
+      const wait = DRIVE_SEND_INTERVAL_MS - (performance.now() - last.at);
+      if (wait <= 0) {
+        clearDriveTrailing();
+        sendDrive(left, right);
+      } else if (!driveTrailingTimerRef.current) {
+        // Invia comunque l'ultimo valore appena scade l'intervallo
+        driveTrailingTimerRef.current = setTimeout(() => {
+          driveTrailingTimerRef.current = null;
+          const cur = activeDriveRef.current;
+          const sent = lastSentDriveRef.current;
+          if (cur.left !== sent.left || cur.right !== sent.right) {
+            sendDrive(cur.left, cur.right);
+          }
+        }, wait);
       }
     },
-    []
+    [sendDrive]
   );
 
   const handleStopDrive = useCallback(() => {
     activeDriveRef.current = { left: 0, right: 0 };
     setLeftMotorSpeed(0);
     setRightMotorSpeed(0);
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(
-        JSON.stringify({
-          event: 'drive:command',
-          left: 0,
-          right: 0,
-        })
-      );
-    }
-  }, []);
+    // Lo stop parte sempre subito, senza limitazioni
+    clearDriveTrailing();
+    sendDrive(0, 0);
+  }, [sendDrive]);
 
   const handleEmergencyStop = () => {
     playEmergencyStop();
@@ -363,6 +442,7 @@ export default function App() {
             queueState={queueState}
             myId={myTabletId}
             serverOnline={wsConnected}
+            roverOnline={robotState.connected}
             onJoinQueue={handleJoinQueue}
             onLeaveQueue={handleLeaveQueue}
             />
@@ -395,9 +475,9 @@ export default function App() {
 
             <div className="mt-5 flex justify-center">
               {controlMode === 'joystick' ? (
-                <TouchJoystick enabled={isMyTurn} onDriveCommand={handleDriveCommand} onStop={handleStopDrive} />
+                <TouchJoystick enabled={canDrive} onDriveCommand={handleDriveCommand} onStop={handleStopDrive} />
               ) : (
-                <DirectionalPad enabled={isMyTurn} onDriveCommand={handleDriveCommand} onStop={handleStopDrive} />
+                <DirectionalPad enabled={canDrive} onDriveCommand={handleDriveCommand} onStop={handleStopDrive} />
               )}
             </div>
 

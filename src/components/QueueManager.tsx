@@ -8,6 +8,8 @@ interface TurnPanelProps {
   queueState: QueueState;
   myId: string;
   serverOnline: boolean;
+  /** Rover acceso e collegato al server: senza, nessuno può prendere la guida. */
+  roverOnline: boolean;
   onJoinQueue: () => void;
   onLeaveQueue: () => void;
 }
@@ -21,6 +23,7 @@ export const TurnPanel: React.FC<TurnPanelProps> = ({
   queueState,
   myId,
   serverOnline,
+  roverOnline,
   onJoinQueue,
   onLeaveQueue,
 }) => {
@@ -47,6 +50,11 @@ export const TurnPanel: React.FC<TurnPanelProps> = ({
         <div className="mt-4 h-2 bg-ink/15" aria-hidden>
           <div className="h-full bg-ink transition-[width] duration-1000 ease-linear" style={{ width: `${progress}%` }} />
         </div>
+        {!roverOnline && (
+          <p className="mt-3 text-base font-semibold">
+            Il rover si è scollegato: il tempo è in pausa e riparte quando torna.
+          </p>
+        )}
         <button
           type="button"
           onClick={onLeaveQueue}
@@ -66,7 +74,9 @@ export const TurnPanel: React.FC<TurnPanelProps> = ({
           Sei {queueIndex + 1}° in coda
         </h2>
         <p className="mt-2 text-base text-muted">
-          Tocca a te tra circa {waitSec} secondi. Il joystick si attiva da solo.
+          {roverOnline
+            ? `Tocca a te tra circa ${waitSec} secondi. Il joystick si attiva da solo.`
+            : 'Coda in pausa: il rover non è collegato. Riparte appena torna.'}
         </p>
         {queueState.activePilotName && (
           <p className="mt-3 text-base">Ora guida {tabletLabel(queueState.activePilotName)}.</p>
@@ -85,7 +95,14 @@ export const TurnPanel: React.FC<TurnPanelProps> = ({
   const roverFree = !queueState.activePilotId;
   return (
     <section className="p-5 sm:p-6" aria-live="polite">
-      {roverFree ? (
+      {!roverOnline ? (
+        <>
+          <h2 className="font-narrow font-bold text-2xl sm:text-3xl leading-tight">Il rover è spento</h2>
+          <p className="mt-2 text-base text-muted">
+            La guida non è disponibile finché il rover non si collega al server.
+          </p>
+        </>
+      ) : roverFree ? (
         <>
           <h2 className="font-narrow font-bold text-2xl sm:text-3xl leading-tight">Il rover è libero</h2>
           <p className="mt-2 text-base text-muted">Hai {slot} secondi per guidarlo.</p>
@@ -103,7 +120,7 @@ export const TurnPanel: React.FC<TurnPanelProps> = ({
       <button
         type="button"
         onClick={onJoinQueue}
-        disabled={!serverOnline}
+        disabled={!serverOnline || !roverOnline}
         className="mt-5 w-full py-3.5 rounded-[4px] bg-ink text-white text-lg font-semibold hover:bg-[#333733] active:translate-y-px disabled:bg-rule disabled:text-muted cursor-pointer"
       >
         {roverFree ? 'Guida adesso' : 'Mettiti in coda'}
