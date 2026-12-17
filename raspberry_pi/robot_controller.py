@@ -496,8 +496,8 @@ class MJPEGStreamHandler(BaseHTTPRequestHandler):
 def start_camera_capture(
     width=960,
     height=540,
-    fps=15,
-    bitrate=2500000,
+    fps=20,
+    bitrate=5500000,
     encoder_type="mjpeg",
     jpeg_quality=80,
     rotate_180=False,
@@ -509,9 +509,9 @@ def start_camera_capture(
     su Raspberry Pi 3 B v1.2 (32-bit):
     - Forza il readout sensore full-FOV 2x2 binned (2304x1296) per evitare il crop
       centrale 1536x864 e raccogliere più luce con meno rumore.
-    - Risoluzione 960x540 (qHD 16:9) @ 15fps con bitrate 2.5 Mbps: ~21 KB/frame.
-      Con 6 tablet sono ~15 Mbps totali, sostenibili dal Wi-Fi 2.4 GHz del Pi 3B
-      (a 5.5 Mbps x 6 = 33 Mbps il Wi-Fi si saturava e lo stream si bloccava).
+    - Risoluzione 960x540 (qHD 16:9) @ 20fps con bitrate 5.5 Mbps: ~34 KB/frame,
+      immagine nitida senza blocchi di compressione (a 2.5 Mbps l'encoder hardware
+      produce un'immagine molto sgranata).
     - Esposizione Normal + anti-sfarfallio 50Hz per interni scolastici puliti.
     - Fuoco fisso iperfocale (0.5 diottrie = ~2m -> nitido da ~65cm a infinito).
     """
@@ -762,8 +762,8 @@ def main():
     parser.add_argument("--cam-port", type=int, default=8081, help="Porta HTTP stream MJPEG telecamera CSI")
     parser.add_argument("--width", type=int, default=960, help="Larghezza video (default 960 per 16:9 Wide nitido)")
     parser.add_argument("--height", type=int, default=540, help="Altezza video (default 540 per 16:9 Wide nitido)")
-    parser.add_argument("--fps", type=int, default=15, help="Frame rate video (default 15fps)")
-    parser.add_argument("--bitrate", type=int, default=2500000, help="Bitrate MJPEG hardware in bps PER TABLET (default 2500000 = 2.5 Mbps; x6 tablet = 15 Mbps)")
+    parser.add_argument("--fps", type=int, default=20, help="Frame rate video (default 20fps)")
+    parser.add_argument("--bitrate", type=int, default=5500000, help="Bitrate MJPEG hardware in bps (default 5500000 = 5.5 Mbps)")
     parser.add_argument("--encoder", choices=["mjpeg", "jpeg"], default="mjpeg", help="Encoder video: mjpeg hardware (default) o jpeg qualità costante")
     parser.add_argument("--jpeg-quality", type=int, default=80, help="Qualità JPEG 40-95 usata con --encoder jpeg (default 80)")
     parser.add_argument("--rotate-180", action="store_true", dest="rotate_180", default=False, help="Abilita rotazione 180° se la camera è capovolta (default: dritta)")

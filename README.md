@@ -293,8 +293,8 @@ python3 robot_controller.py --server ws://192.168.1.100:8080 --cam-port 8081
 Parametri opzionali supportati da `robot_controller.py`:
 - `--server`: URL WebSocket del server centrale (default `ws://192.168.1.100:8080`)
 - `--cam-port`: Porta dello stream MJPEG (default `8081`)
-- `--width` / `--height` / `--fps`: Risoluzione e FPS Camera 3 Wide (default `960` x `540` a `15` fps — formato 16:9 nativo IMX708 che conserva tutto il grandangolo 120°)
-- `--bitrate`: bitrate MJPEG **per ogni tablet** (default `2500000` = 2,5 Mbps). Il Pi invia una copia dello stream a ciascun tablet: con 6 tablet sono ~15 Mbps, già vicini al limite del Wi-Fi 2,4 GHz del Pi 3B. Non superare ~3 Mbps con 6 tablet, altrimenti il Wi-Fi si satura e il video si blocca
+- `--width` / `--height` / `--fps`: Risoluzione e FPS Camera 3 Wide (default `960` x `540` a `20` fps — formato 16:9 nativo IMX708 che conserva tutto il grandangolo 120°)
+- `--bitrate`: bitrate MJPEG (default `5500000` = 5,5 Mbps). Valori più bassi rendono l'immagine molto sgranata
 - `--no-rotate-180`: Di default la camera è ruotata di **180°** via hardware (`Transform(hflip=1, vflip=1)`) per montaggio capovolto; usa questo flag se in futuro la monti dritta
 - `--ena`, `--in1`, `--in2`, `--enb`, `--in3`, `--in4`: Override pin GPIO BCM se cablati diversamente
 
