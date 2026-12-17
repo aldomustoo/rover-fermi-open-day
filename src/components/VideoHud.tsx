@@ -3,37 +3,89 @@ import { Maximize2, Minimize2 } from 'lucide-react';
 import { startMjpegStream, type MjpegStatus } from '../services/mjpegStream';
 
 interface VideoHudProps {
-  camStreamUrl?: string;
+  /** Indirizzo base della telecamera del rover, es. http://192.168.1.50:8081 */
+  camBaseUrl?: string;
   robotConnected: boolean;
 }
 
-export const VideoHud: React.FC<VideoHudProps> = ({ camStreamUrl, robotConnected }) => {
+/**
+ * Tentativi falliti (senza mai ricevere un fotogramma, con il rover collegato)
+ * dopo i quali si passa al semplice <img>: rete di sicurezza per browser in cui
+ * la lettura via fetch non funziona.
+ */
+const FAILURES_BEFORE_IMG_FALLBACK = 2;
+
+export const VideoHud: React.FC<VideoHudProps> = ({ camBaseUrl, robotConnected }) => {
   const [streamStatus, setStreamStatus] = useState<MjpegStatus>('idle');
   const [streamFps, setStreamFps] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [mode, setMode] = useState<'fetch' | 'img'>('fetch');
+  const [imgTick, setImgTick] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
   const videoCanvasRef = useRef<HTMLCanvasElement>(null);
-  const isLive = Boolean(camStreamUrl) && streamStatus === 'live';
+  const imgRef = useRef<HTMLImageElement>(null);
+  const robotConnectedRef = useRef(robotConnected);
+  robotConnectedRef.current = robotConnected;
+  const isLive = Boolean(camBaseUrl) && streamStatus === 'live';
 
-  // Stream MJPEG letto via fetch: chiusura esplicita della connessione, watchdog
-  // anti-blocco e riconnessione automatica (vedi services/mjpegStream.ts)
+  // Nuovo indirizzo del rover: si riparte dal lettore principale
+  useEffect(() => {
+    setMode('fetch');
+  }, [camBaseUrl]);
+
+  // Lettore principale: fetch + AbortController, watchdog anti-blocco e
+  // riconnessione automatica (vedi services/mjpegStream.ts).
+  // /stream.bin per primo (funziona anche su iPad/Safari), /stream.mjpg se il Pi
+  // non è ancora aggiornato.
   useEffect(() => {
     const canvas = videoCanvasRef.current;
-    if (!camStreamUrl || !canvas) {
-      setStreamStatus('idle');
+    if (!camBaseUrl || !canvas || mode !== 'fetch') {
+      if (mode === 'fetch') setStreamStatus('idle');
       return;
     }
+    let everLive = false;
+    let failures = 0;
     const stop = startMjpegStream({
-      url: camStreamUrl,
+      urls: [`${camBaseUrl}/stream.bin`, `${camBaseUrl}/stream.mjpg`],
       canvas,
-      onStatus: setStreamStatus,
+      onStatus: (status) => {
+        setStreamStatus(status);
+        if (status === 'live') everLive = true;
+        if ((status === 'stalled' || status === 'error') && !everLive && robotConnectedRef.current) {
+          failures++;
+          if (failures >= FAILURES_BEFORE_IMG_FALLBACK) setMode('img');
+        }
+      },
       onFps: setStreamFps,
     });
     return () => {
       stop();
       setStreamStatus('idle');
     };
-  }, [camStreamUrl]);
+  }, [camBaseUrl, mode]);
+
+  // Rete di sicurezza: semplice <img> MJPEG. Lo src viene svuotato esplicitamente
+  // alla chiusura, altrimenti il browser può tenere aperta la connessione.
+  useEffect(() => {
+    const img = imgRef.current;
+    if (mode !== 'img' || !camBaseUrl || !img) return;
+    setStreamStatus('connecting');
+    img.src = `${camBaseUrl}/stream.mjpg?t=${Date.now()}-${imgTick}`;
+    const check = setInterval(() => {
+      if (img.naturalWidth > 0) setStreamStatus('live');
+    }, 1000);
+    return () => {
+      clearInterval(check);
+      img.removeAttribute('src');
+      img.src = '';
+    };
+  }, [mode, camBaseUrl, imgTick]);
+
+  const handleImgError = () => {
+    if (mode !== 'img') return;
+    setStreamStatus('error');
+    setTimeout(() => setImgTick((t) => t + 1), 2000);
+  };
 
   useEffect(() => {
     const onChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -51,12 +103,12 @@ export const VideoHud: React.FC<VideoHudProps> = ({ camStreamUrl, robotConnected
   };
 
   let waitingMessage = 'Il video arriva appena il rover si collega al server.';
-  if (camStreamUrl && (streamStatus === 'stalled' || streamStatus === 'error')) {
-    waitingMessage = 'Il video si è interrotto. Mi sto ricollegando al rover…';
-  } else if (camStreamUrl && streamStatus === 'connecting') {
-    waitingMessage = 'Collegamento alla telecamera del rover…';
-  } else if (camStreamUrl && !robotConnected) {
+  if (camBaseUrl && !robotConnected) {
     waitingMessage = 'Il rover non risponde. Controlla che sia acceso.';
+  } else if (camBaseUrl && (streamStatus === 'stalled' || streamStatus === 'error')) {
+    waitingMessage = 'Il video si è interrotto. Mi sto ricollegando al rover…';
+  } else if (camBaseUrl && streamStatus === 'connecting') {
+    waitingMessage = 'Collegamento alla telecamera del rover…';
   }
 
   return (
@@ -69,8 +121,17 @@ export const VideoHud: React.FC<VideoHudProps> = ({ camStreamUrl, robotConnected
         width={960}
         height={540}
         aria-label="Video in diretta dalla telecamera del rover"
-        className={`absolute inset-0 w-full h-full object-contain ${isLive ? '' : 'invisible'}`}
+        className={`absolute inset-0 w-full h-full object-contain ${isLive && mode === 'fetch' ? '' : 'invisible'}`}
       />
+      {mode === 'img' && (
+        <img
+          ref={imgRef}
+          alt="Video in diretta dalla telecamera del rover"
+          onLoad={() => setStreamStatus('live')}
+          onError={handleImgError}
+          className={`absolute inset-0 w-full h-full object-contain ${isLive ? '' : 'invisible'}`}
+        />
+      )}
 
       {!isLive && (
         <div className="absolute inset-0 flex items-center justify-center p-6">
@@ -84,7 +145,7 @@ export const VideoHud: React.FC<VideoHudProps> = ({ camStreamUrl, robotConnected
         <div className="absolute left-3 bottom-3 flex items-center gap-2 px-2.5 py-1 rounded-[4px] bg-monitor/70 text-white text-sm">
           <span className="lamp bg-stop" />
           <span>In diretta</span>
-          <span className="text-[#9da19b]">{streamFps} fotogrammi/s</span>
+          {mode === 'fetch' && <span className="text-[#9da19b]">{streamFps} fotogrammi/s</span>}
         </div>
       )}
 

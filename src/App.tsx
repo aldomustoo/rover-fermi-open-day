@@ -430,7 +430,7 @@ export default function App() {
         <div className="flex flex-col gap-4 min-w-0">
           <VideoHud
             // Solo l'IP: una breve riconnessione WebSocket del robot non deve riavviare il video
-            camStreamUrl={robotState.ip ? `http://${robotState.ip}:8081/stream.mjpg` : undefined}
+            camBaseUrl={robotState.ip ? `http://${robotState.ip}:8081` : undefined}
             robotConnected={robotState.connected}
           />
           <QueueList queueState={queueState} myId={myTabletId} />

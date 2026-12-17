@@ -419,7 +419,12 @@ class MJPEGStreamHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split('?', 1)[0]
-        if path in ['/stream.mjpg', '/stream', '/']:
+        # /stream.bin: stesso flusso ma con Content-Type neutro. Safari/WebKit (tutti i
+        # browser su iPad) tratta multipart/x-mixed-replace in modo speciale e con
+        # fetch() non consegna i fotogrammi: la WebUI legge quindi /stream.bin.
+        # /stream.mjpg resta per <img>, VLC e browser da PC.
+        if path in ['/stream.mjpg', '/stream', '/', '/stream.bin']:
+            raw_stream = (path == '/stream.bin')
             sock = self.connection
             for level, opt, val in (
                 (socket.IPPROTO_TCP, socket.TCP_NODELAY, 1),
@@ -444,7 +449,11 @@ class MJPEGStreamHandler(BaseHTTPRequestHandler):
                 self.send_header('Pragma', 'no-cache')
                 self.send_header('Access-Control-Allow-Origin', '*')
                 self.send_header('Connection', 'close')
-                self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=FRAME')
+                if raw_stream:
+                    self.send_header('Content-Type', 'application/octet-stream')
+                    self.send_header('X-Content-Type-Options', 'nosniff')
+                else:
+                    self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=FRAME')
                 self.end_headers()
                 last_sent_id = -1
                 while not client["kicked"].is_set():

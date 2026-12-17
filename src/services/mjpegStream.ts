@@ -17,7 +17,12 @@
 export type MjpegStatus = 'idle' | 'connecting' | 'live' | 'stalled' | 'error';
 
 export interface MjpegStreamOptions {
-  url: string;
+  /**
+   * Indirizzi da provare a rotazione finché uno non consegna un fotogramma;
+   * da quel momento si resta su quello. Serve per i Pi non aggiornati che non
+   * hanno /stream.bin (rispondono 404 senza CORS, che fetch vede come errore).
+   */
+  urls: string[];
   canvas: HTMLCanvasElement;
   onStatus?: (status: MjpegStatus) => void;
   onFps?: (fps: number) => void;
@@ -99,7 +104,12 @@ class MultipartJpegParser {
 
 /** Avvia lo stream; restituisce una funzione che lo chiude definitivamente. */
 export function startMjpegStream(opts: MjpegStreamOptions): () => void {
-  const { url, canvas, onStatus, onFps } = opts;
+  const { canvas, onStatus, onFps } = opts;
+  const urls = opts.urls.filter(Boolean);
+  let urlIndex = 0;
+  let urlLocked = false;
+  let frameThisAttempt = false;
+  let useImageBitmap = typeof createImageBitmap === 'function';
   const stallTimeoutMs = opts.stallTimeoutMs ?? 4000;
   const connectTimeoutMs = opts.connectTimeoutMs ?? 6000;
   const ctx = canvas.getContext('2d');
@@ -136,16 +146,21 @@ export function startMjpegStream(opts: MjpegStreamOptions): () => void {
 
   const decodeJpeg = async (jpeg: Uint8Array) => {
     const blob = new Blob([jpeg as BlobPart], { type: 'image/jpeg' });
-    if (typeof createImageBitmap === 'function') {
-      const bitmap = await createImageBitmap(blob);
+    if (useImageBitmap) {
       try {
-        drawSource(bitmap, bitmap.width, bitmap.height);
-      } finally {
-        bitmap.close();
+        const bitmap = await createImageBitmap(blob);
+        try {
+          drawSource(bitmap, bitmap.width, bitmap.height);
+        } finally {
+          bitmap.close();
+        }
+        return;
+      } catch {
+        // Alcune versioni di Safari non decodificano JPEG con createImageBitmap
+        useImageBitmap = false;
       }
-      return;
     }
-    // Fallback per browser datati senza createImageBitmap
+    // Fallback per browser datati o senza createImageBitmap funzionante
     const objectUrl = URL.createObjectURL(blob);
     try {
       const img = new Image();
@@ -179,6 +194,8 @@ export function startMjpegStream(opts: MjpegStreamOptions): () => void {
     const now = performance.now();
     lastFrameAt = now;
     backoffMs = 500;
+    frameThisAttempt = true;
+    urlLocked = true;
     setStatus('live');
 
     framesThisSecond++;
@@ -202,6 +219,9 @@ export function startMjpegStream(opts: MjpegStreamOptions): () => void {
   const scheduleReconnect = (reason: MjpegStatus) => {
     abortCurrent();
     if (disposed) return;
+    if (!urlLocked && !frameThisAttempt && urls.length > 1) {
+      urlIndex = (urlIndex + 1) % urls.length;
+    }
     setStatus(reason);
     if (retryTimer) clearTimeout(retryTimer);
     retryTimer = setTimeout(connect, backoffMs);
@@ -225,6 +245,8 @@ export function startMjpegStream(opts: MjpegStreamOptions): () => void {
     fpsWindowStart = connectedAt;
     framesThisSecond = 0;
 
+    const url = urls[urlIndex];
+    frameThisAttempt = false;
     const sep = url.includes('?') ? '&' : '?';
     try {
       const res = await fetch(`${url}${sep}t=${Date.now()}`, {
