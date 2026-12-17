@@ -1,6 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Maximize2, Minimize2 } from 'lucide-react';
-import { startMjpegStream, type MjpegStatus } from '../services/mjpegStream';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Maximize2, Minimize2, RotateCw } from 'lucide-react';
 
 interface VideoHudProps {
   /** Indirizzo base della telecamera del rover, es. http://192.168.1.50:8081 */
@@ -8,90 +7,107 @@ interface VideoHudProps {
   robotConnected: boolean;
 }
 
+type StreamStatus = 'idle' | 'connecting' | 'live' | 'error';
+
 /**
- * Tentativi falliti (senza mai ricevere un fotogramma, con il rover collegato)
- * dopo i quali si passa al semplice <img>: rete di sicurezza per browser in cui
- * la lettura via fetch non funziona.
+ * Identificativo di questa pagina, inviato al Pi con ogni richiesta video.
+ * Quando la pagina apre una nuova connessione (riconnessione), il Pi chiude
+ * quella vecchia con lo stesso identificativo: niente connessioni fantasma,
+ * anche se più tablet arrivano al Pi con lo stesso IP (router/NAT).
  */
-const FAILURES_BEFORE_IMG_FALLBACK = 2;
+const PAGE_STREAM_ID = Math.random().toString(36).slice(2, 10);
 
+/** Nuovo tentativo dopo un errore di caricamento del video. */
+const RETRY_DELAY_MS = 1500;
+/**
+ * Alcuni browser segnalano "load" a ogni fotogramma MJPEG: lì si può capire se
+ * lo stream si è fermato. Dove "load" arriva una volta sola il controllo resta spento.
+ */
+const STALL_TIMEOUT_MS = 6000;
+
+/**
+ * Video della telecamera con un semplice <img> MJPEG, il metodo che funziona
+ * su tutti i tablet (Safari/WebKit compreso). Lo src viene sempre svuotato in
+ * modo esplicito prima di cambiarlo o di smontare l'immagine, così il browser
+ * chiude davvero la connessione precedente.
+ */
 export const VideoHud: React.FC<VideoHudProps> = ({ camBaseUrl, robotConnected }) => {
-  const [streamStatus, setStreamStatus] = useState<MjpegStatus>('idle');
-  const [streamFps, setStreamFps] = useState(0);
+  const [status, setStatus] = useState<StreamStatus>('idle');
+  const [attempt, setAttempt] = useState(0);
+  const [pageVisible, setPageVisible] = useState(() => !document.hidden);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [mode, setMode] = useState<'fetch' | 'img'>('fetch');
-  const [imgTick, setImgTick] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
-  const videoCanvasRef = useRef<HTMLCanvasElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
-  const robotConnectedRef = useRef(robotConnected);
-  robotConnectedRef.current = robotConnected;
-  const isLive = Boolean(camBaseUrl) && streamStatus === 'live';
+  const loadCountRef = useRef(0);
+  const lastLoadAtRef = useRef(0);
+  const isLive = Boolean(camBaseUrl) && status === 'live';
 
-  // Nuovo indirizzo del rover: si riparte dal lettore principale
-  useEffect(() => {
-    setMode('fetch');
-  }, [camBaseUrl]);
+  const reconnect = useCallback(() => setAttempt((n) => n + 1), []);
 
-  // Lettore principale: fetch + AbortController, watchdog anti-blocco e
-  // riconnessione automatica (vedi services/mjpegStream.ts).
-  // /stream.bin per primo (funziona anche su iPad/Safari), /stream.mjpg se il Pi
-  // non è ancora aggiornato.
-  useEffect(() => {
-    const canvas = videoCanvasRef.current;
-    if (!camBaseUrl || !canvas || mode !== 'fetch') {
-      if (mode === 'fetch') setStreamStatus('idle');
-      return;
-    }
-    let everLive = false;
-    let failures = 0;
-    const stop = startMjpegStream({
-      urls: [`${camBaseUrl}/stream.bin`, `${camBaseUrl}/stream.mjpg`],
-      canvas,
-      onStatus: (status) => {
-        setStreamStatus(status);
-        if (status === 'live') everLive = true;
-        if ((status === 'stalled' || status === 'error') && !everLive && robotConnectedRef.current) {
-          failures++;
-          if (failures >= FAILURES_BEFORE_IMG_FALLBACK) setMode('img');
-        }
-      },
-      onFps: setStreamFps,
-    });
-    return () => {
-      stop();
-      setStreamStatus('idle');
-    };
-  }, [camBaseUrl, mode]);
-
-  // Rete di sicurezza: semplice <img> MJPEG. Lo src viene svuotato esplicitamente
-  // alla chiusura, altrimenti il browser può tenere aperta la connessione.
+  // Apre lo stream; alla chiusura (nuovo tentativo, nuovo indirizzo, pagina
+  // nascosta, smontaggio) svuota lo src per chiudere la connessione.
   useEffect(() => {
     const img = imgRef.current;
-    if (mode !== 'img' || !camBaseUrl || !img) return;
-    setStreamStatus('connecting');
-    img.src = `${camBaseUrl}/stream.mjpg?t=${Date.now()}-${imgTick}`;
+    if (!img || !camBaseUrl || !pageVisible) {
+      setStatus('idle');
+      return;
+    }
+    loadCountRef.current = 0;
+    lastLoadAtRef.current = 0;
+    setStatus('connecting');
+    img.src = `${camBaseUrl}/stream.mjpg?cid=${PAGE_STREAM_ID}&n=${attempt}`;
+
     const check = setInterval(() => {
-      if (img.naturalWidth > 0) setStreamStatus('live');
+      if (img.naturalWidth > 0) setStatus((s) => (s === 'connecting' ? 'live' : s));
+      // Watchdog solo dove "load" arriva a ogni fotogramma
+      if (loadCountRef.current >= 3 && performance.now() - lastLoadAtRef.current > STALL_TIMEOUT_MS) {
+        setAttempt((n) => n + 1);
+      }
     }, 1000);
+
     return () => {
       clearInterval(check);
       img.removeAttribute('src');
       img.src = '';
     };
-  }, [mode, camBaseUrl, imgTick]);
+  }, [camBaseUrl, attempt, pageVisible]);
 
-  const handleImgError = () => {
-    if (mode !== 'img') return;
-    setStreamStatus('error');
-    setTimeout(() => setImgTick((t) => t + 1), 2000);
-  };
+  // Dopo un errore si riprova da soli
+  useEffect(() => {
+    if (status !== 'error') return;
+    const timer = setTimeout(reconnect, RETRY_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [status, reconnect]);
+
+  // Tablet in standby: chiude lo stream e lascia la banda agli altri.
+  // Wi-Fi tornato: riconnessione immediata.
+  useEffect(() => {
+    const onVisibility = () => setPageVisible(!document.hidden);
+    window.addEventListener('online', reconnect);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('online', reconnect);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [reconnect]);
 
   useEffect(() => {
     const onChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener('fullscreenchange', onChange);
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
+
+  const handleLoad = () => {
+    loadCountRef.current += 1;
+    lastLoadAtRef.current = performance.now();
+    setStatus('live');
+  };
+
+  const handleError = () => {
+    // Un errore dopo aver svuotato lo src non è un vero errore
+    if (!imgRef.current?.getAttribute('src')) return;
+    setStatus('error');
+  };
 
   const toggleFullscreen = () => {
     if (!containerRef.current) return;
@@ -105,9 +121,9 @@ export const VideoHud: React.FC<VideoHudProps> = ({ camBaseUrl, robotConnected }
   let waitingMessage = 'Il video arriva appena il rover si collega al server.';
   if (camBaseUrl && !robotConnected) {
     waitingMessage = 'Il rover non risponde. Controlla che sia acceso.';
-  } else if (camBaseUrl && (streamStatus === 'stalled' || streamStatus === 'error')) {
+  } else if (camBaseUrl && status === 'error') {
     waitingMessage = 'Il video si è interrotto. Mi sto ricollegando al rover…';
-  } else if (camBaseUrl && streamStatus === 'connecting') {
+  } else if (camBaseUrl && status === 'connecting') {
     waitingMessage = 'Collegamento alla telecamera del rover…';
   }
 
@@ -116,22 +132,13 @@ export const VideoHud: React.FC<VideoHudProps> = ({ camBaseUrl, robotConnected }
       ref={containerRef}
       className="relative w-full aspect-video bg-monitor rounded-[10px] border-[6px] border-ink overflow-hidden"
     >
-      <canvas
-        ref={videoCanvasRef}
-        width={960}
-        height={540}
-        aria-label="Video in diretta dalla telecamera del rover"
-        className={`absolute inset-0 w-full h-full object-contain ${isLive && mode === 'fetch' ? '' : 'invisible'}`}
+      <img
+        ref={imgRef}
+        alt="Video in diretta dalla telecamera del rover"
+        onLoad={handleLoad}
+        onError={handleError}
+        className={`absolute inset-0 w-full h-full object-contain ${isLive ? '' : 'invisible'}`}
       />
-      {mode === 'img' && (
-        <img
-          ref={imgRef}
-          alt="Video in diretta dalla telecamera del rover"
-          onLoad={() => setStreamStatus('live')}
-          onError={handleImgError}
-          className={`absolute inset-0 w-full h-full object-contain ${isLive ? '' : 'invisible'}`}
-        />
-      )}
 
       {!isLive && (
         <div className="absolute inset-0 flex items-center justify-center p-6">
@@ -145,19 +152,31 @@ export const VideoHud: React.FC<VideoHudProps> = ({ camBaseUrl, robotConnected }
         <div className="absolute left-3 bottom-3 flex items-center gap-2 px-2.5 py-1 rounded-[4px] bg-monitor/70 text-white text-sm">
           <span className="lamp bg-stop" />
           <span>In diretta</span>
-          {mode === 'fetch' && <span className="text-[#9da19b]">{streamFps} fotogrammi/s</span>}
         </div>
       )}
 
-      <button
-        type="button"
-        onClick={toggleFullscreen}
-        className="absolute right-3 top-3 p-2 rounded-[4px] bg-monitor/70 text-white hover:bg-monitor cursor-pointer"
-        aria-label={isFullscreen ? 'Esci da schermo intero' : 'Video a schermo intero'}
-        title={isFullscreen ? 'Esci da schermo intero' : 'Video a schermo intero'}
-      >
-        {isFullscreen ? <Minimize2 className="w-5 h-5" aria-hidden /> : <Maximize2 className="w-5 h-5" aria-hidden />}
-      </button>
+      <div className="absolute right-3 top-3 flex gap-2">
+        {camBaseUrl && (
+          <button
+            type="button"
+            onClick={reconnect}
+            className="p-2 rounded-[4px] bg-monitor/70 text-white hover:bg-monitor cursor-pointer"
+            aria-label="Ricollega il video"
+            title="Ricollega il video"
+          >
+            <RotateCw className="w-5 h-5" aria-hidden />
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={toggleFullscreen}
+          className="p-2 rounded-[4px] bg-monitor/70 text-white hover:bg-monitor cursor-pointer"
+          aria-label={isFullscreen ? 'Esci da schermo intero' : 'Video a schermo intero'}
+          title={isFullscreen ? 'Esci da schermo intero' : 'Video a schermo intero'}
+        >
+          {isFullscreen ? <Minimize2 className="w-5 h-5" aria-hidden /> : <Maximize2 className="w-5 h-5" aria-hidden />}
+        </button>
+      </div>
     </div>
   );
 };
