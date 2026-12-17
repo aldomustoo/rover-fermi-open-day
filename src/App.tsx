@@ -4,7 +4,7 @@ import { VideoHud } from './components/VideoHud';
 import { TouchJoystick } from './components/TouchJoystick';
 import { DirectionalPad } from './components/DirectionalPad';
 import { ShellyCard } from './components/ShellyCard';
-import { TurnPanel, QueueList } from './components/QueueManager';
+import { QueueManager } from './components/QueueManager';
 import { TeacherSettingsModal } from './components/TeacherSettingsModal';
 import { DocsGuideModal } from './components/DocsGuideModal';
 import { playTurnStart, playTurnWarning, playEmergencyStop } from './services/sound';
@@ -83,8 +83,6 @@ export default function App() {
   const [isTeacherModalOpen, setIsTeacherModalOpen] = useState(false);
 
   const isMyTurn = queueState.activePilotId === myTabletId;
-  // Comandi attivi solo nel proprio turno e con il rover collegato
-  const canDrive = isMyTurn && robotState.connected;
   const prevIsMyTurn = useRef(isMyTurn);
   const activeDriveRef = useRef<{ left: number; right: number }>({ left: 0, right: 0 });
 
@@ -103,63 +101,24 @@ export default function App() {
     }
   }, [isMyTurn, queueState.timeRemainingSec]);
 
-  // Il nome serve solo all'apertura della connessione: i cambi successivi viaggiano
-  // con 'name:update', senza dover riaprire il WebSocket
-  const myTabletNameRef = useRef(myTabletName);
-  myTabletNameRef.current = myTabletName;
-
   // WebSocket connection management
   useEffect(() => {
-    let disposed = false;
-    let reconnectTimeout: ReturnType<typeof setTimeout> | undefined;
-    let pingInterval: ReturnType<typeof setInterval> | undefined;
-    let lastMessageAt = 0;
-    // Nessun messaggio dal server per questo tempo = connessione bloccata (Wi-Fi saltato
-    // senza chiusura TCP): il browser non se ne accorgerebbe per minuti
-    const DEAD_CONNECTION_MS = 9000;
-
-    const scheduleReconnect = () => {
-      clearInterval(pingInterval);
-      setWsConnected(false);
-      if (disposed) return;
-      clearTimeout(reconnectTimeout);
-      reconnectTimeout = setTimeout(connect, 2000);
-    };
+    let reconnectTimeout: NodeJS.Timeout;
+    let pingInterval: NodeJS.Timeout;
 
     const connect = () => {
-      if (disposed) return;
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${protocol}//${window.location.host}/ws?role=tablet&tabletId=${myTabletId}&name=${encodeURIComponent(
-        myTabletNameRef.current
+        myTabletName
       )}`;
 
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
-      // Abbandona subito una connessione bloccata, senza aspettare la chiusura TCP
-      const abandon = () => {
-        ws.onopen = null;
-        ws.onmessage = null;
-        ws.onclose = null;
-        ws.onerror = null;
-        try {
-          ws.close();
-        } catch {
-          // ignore
-        }
-        if (wsRef.current === ws) wsRef.current = null;
-      };
-
       ws.onopen = () => {
         setWsConnected(true);
-        lastMessageAt = Date.now();
-        clearInterval(pingInterval);
+        // Start ping interval
         pingInterval = setInterval(() => {
-          if (Date.now() - lastMessageAt > DEAD_CONNECTION_MS) {
-            abandon();
-            scheduleReconnect();
-            return;
-          }
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ event: 'ping', time: Date.now() }));
           }
@@ -167,7 +126,6 @@ export default function App() {
       };
 
       ws.onmessage = (event) => {
-        lastMessageAt = Date.now();
         try {
           const data = JSON.parse(event.data);
 
@@ -228,8 +186,9 @@ export default function App() {
       };
 
       ws.onclose = () => {
-        if (wsRef.current === ws) wsRef.current = null;
-        scheduleReconnect();
+        setWsConnected(false);
+        clearInterval(pingInterval);
+        reconnectTimeout = setTimeout(connect, 2000);
       };
 
       ws.onerror = () => {
@@ -240,106 +199,68 @@ export default function App() {
     connect();
 
     return () => {
-      // disposed impedisce che la chiusura qui sotto programmi una riconnessione
-      // (prima ogni cambio nome lasciava una seconda connessione aperta per sempre)
-      disposed = true;
       clearTimeout(reconnectTimeout);
       clearInterval(pingInterval);
-      const ws = wsRef.current;
-      if (ws) {
-        ws.onclose = null;
-        ws.onerror = null;
-        ws.onmessage = null;
-        ws.close();
-        wsRef.current = null;
+      if (wsRef.current) {
+        wsRef.current.close();
       }
     };
-  }, [myTabletId]);
-
-  // Invio comandi motori limitato: il joystick genera 60-120 eventi/s, ognuno inoltrato
-  // al robot e ritrasmesso a tutti i tablet. 20 comandi/s bastano e liberano il Wi-Fi.
-  const DRIVE_SEND_INTERVAL_MS = 50;
-  const lastSentDriveRef = useRef({ left: 0, right: 0, at: 0 });
-  const driveTrailingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const sendDrive = useCallback((left: number, right: number) => {
-    lastSentDriveRef.current = { left, right, at: performance.now() };
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(
-        JSON.stringify({
-          event: 'drive:command',
-          left,
-          right,
-        })
-      );
-    }
-  }, []);
-
-  const clearDriveTrailing = () => {
-    if (driveTrailingTimerRef.current) {
-      clearTimeout(driveTrailingTimerRef.current);
-      driveTrailingTimerRef.current = null;
-    }
-  };
-
-  useEffect(() => clearDriveTrailing, []);
+  }, [myTabletId, myTabletName]);
 
   // Keepalive continuo (ogni 150ms) mentre il pilota tiene premuto il joystick o un tasto
   useEffect(() => {
     if (!isMyTurn) {
       activeDriveRef.current = { left: 0, right: 0 };
-      lastSentDriveRef.current = { left: 0, right: 0, at: 0 };
-      clearDriveTrailing();
       return;
     }
     const interval = setInterval(() => {
       const { left, right } = activeDriveRef.current;
-      if (left !== 0 || right !== 0) {
-        sendDrive(left, right);
+      if ((left !== 0 || right !== 0) && wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            event: 'drive:command',
+            left,
+            right,
+          })
+        );
       }
     }, 150);
     return () => clearInterval(interval);
-  }, [isMyTurn, sendDrive]);
+  }, [isMyTurn]);
 
   // Actions
   const handleDriveCommand = useCallback(
     (left: number, right: number) => {
-      const prev = activeDriveRef.current;
       activeDriveRef.current = { left, right };
-      if (prev.left !== left || prev.right !== right) {
-        setLeftMotorSpeed(left);
-        setRightMotorSpeed(right);
-      }
-
-      const last = lastSentDriveRef.current;
-      if (last.left === left && last.right === right) return;
-      const wait = DRIVE_SEND_INTERVAL_MS - (performance.now() - last.at);
-      if (wait <= 0) {
-        clearDriveTrailing();
-        sendDrive(left, right);
-      } else if (!driveTrailingTimerRef.current) {
-        // Invia comunque l'ultimo valore appena scade l'intervallo
-        driveTrailingTimerRef.current = setTimeout(() => {
-          driveTrailingTimerRef.current = null;
-          const cur = activeDriveRef.current;
-          const sent = lastSentDriveRef.current;
-          if (cur.left !== sent.left || cur.right !== sent.right) {
-            sendDrive(cur.left, cur.right);
-          }
-        }, wait);
+      setLeftMotorSpeed(left);
+      setRightMotorSpeed(right);
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            event: 'drive:command',
+            left,
+            right,
+          })
+        );
       }
     },
-    [sendDrive]
+    []
   );
 
   const handleStopDrive = useCallback(() => {
     activeDriveRef.current = { left: 0, right: 0 };
     setLeftMotorSpeed(0);
     setRightMotorSpeed(0);
-    // Lo stop parte sempre subito, senza limitazioni
-    clearDriveTrailing();
-    sendDrive(0, 0);
-  }, [sendDrive]);
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(
+        JSON.stringify({
+          event: 'drive:command',
+          left: 0,
+          right: 0,
+        })
+      );
+    }
+  }, []);
 
   const handleEmergencyStop = () => {
     playEmergencyStop();
@@ -413,7 +334,8 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col">
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans select-none overflow-x-hidden">
+      {/* Top Application Bar */}
       <Header
         wsConnected={wsConnected}
         pingMs={pingMs}
@@ -426,75 +348,126 @@ export default function App() {
         onEmergencyStop={handleEmergencyStop}
       />
 
-      <main className="flex-1 w-full max-w-[1400px] mx-auto px-4 sm:px-6 py-5 sm:py-6 grid gap-6 lg:grid-cols-[minmax(0,1fr)_380px] items-start content-start">
-        <div className="flex flex-col gap-4 min-w-0">
+      {/* Main Cockpit Layout */}
+      <main className="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-5 flex flex-col gap-4">
+        {/* ROW 1: Center Video Feed (CSI Camera stream with HUD) */}
+        <section className="w-full">
           <VideoHud
+            robotState={robotState}
+            isMyTurn={isMyTurn}
+            activePilotName={queueState.activePilotName}
+            timeRemainingSec={queueState.timeRemainingSec}
             // Solo l'IP: una breve riconnessione WebSocket del robot non deve riavviare il video
-            camBaseUrl={robotState.ip ? `http://${robotState.ip}:8081` : undefined}
-            robotConnected={robotState.connected}
+            camStreamUrl={robotState.ip ? `http://${robotState.ip}:8081/stream.mjpg` : undefined}
+            leftMotorSpeed={leftMotorSpeed}
+            rightMotorSpeed={rightMotorSpeed}
           />
-          <QueueList queueState={queueState} myId={myTabletId} />
-        </div>
+        </section>
 
-        <aside className="bg-plate border-2 border-ink rounded-[8px] overflow-hidden grid md:grid-cols-2 md:grid-rows-[auto_1fr] lg:grid-cols-1 lg:grid-rows-none lg:sticky lg:top-4">
-          <div className="border-rule md:border-r lg:border-r-0">
-            <TurnPanel
-            queueState={queueState}
-            myId={myTabletId}
-            serverOnline={wsConnected}
-            roverOnline={robotState.connected}
-            onJoinQueue={handleJoinQueue}
-            onLeaveQueue={handleLeaveQueue}
-            />
-          </div>
+        {/* ROW 2: Bento Grid (Controls, Queue, Shelly 1) */}
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+          {/* DRIVING CONTROLS COCKPIT (Columns 1-5 on desktop / full on mobile) */}
+          <div className="lg:col-span-5 bg-slate-900/80 backdrop-blur-md rounded-2xl border border-slate-800 p-4 sm:p-5 shadow-xl flex flex-col justify-between gap-3">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+              <span className="font-extrabold text-sm sm:text-base text-white flex items-center gap-2">
+                <span className={`w-2.5 h-2.5 rounded-full ${isMyTurn ? 'bg-emerald-400 animate-ping' : 'bg-slate-600'}`} />
+                Comandi Rover L298N
+              </span>
 
-          <section className="p-5 sm:p-6 border-t border-rule md:border-t-0 lg:border-t md:col-start-2 md:row-start-1 md:row-span-2 lg:col-start-auto lg:row-start-auto lg:row-span-1">
-            <div className="flex items-center justify-between gap-3">
-              <h2 className="font-narrow font-bold text-lg">Comandi</h2>
-              <div className="flex rounded-[4px] border border-ink overflow-hidden text-sm" role="group" aria-label="Tipo di comandi">
-                {(
-                  [
-                    ['joystick', 'Joystick'],
-                    ['dpad', 'Tasti'],
-                  ] as const
-                ).map(([mode, label]) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    aria-pressed={controlMode === mode}
-                    onClick={() => setControlMode(mode)}
-                    className={`px-3 py-1.5 cursor-pointer ${
-                      controlMode === mode ? 'bg-ink text-white font-semibold' : 'hover:bg-panel'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+              {/* Mode Switcher: Joystick vs D-Pad */}
+              <div className="flex bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setControlMode('joystick')}
+                  className={`px-3 py-1 rounded-lg transition cursor-pointer ${
+                    controlMode === 'joystick'
+                      ? 'bg-cyan-500 text-slate-950 font-bold shadow'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Joystick
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setControlMode('dpad')}
+                  className={`px-3 py-1 rounded-lg transition cursor-pointer ${
+                    controlMode === 'dpad'
+                      ? 'bg-cyan-500 text-slate-950 font-bold shadow'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Tasti
+                </button>
               </div>
             </div>
 
-            <div className="mt-5 flex justify-center">
+            {/* Interactive Control Canvas */}
+            <div className="relative py-2 flex items-center justify-center min-h-[170px]">
               {controlMode === 'joystick' ? (
-                <TouchJoystick enabled={canDrive} onDriveCommand={handleDriveCommand} onStop={handleStopDrive} />
+                <TouchJoystick
+                  enabled={isMyTurn}
+                  onDriveCommand={handleDriveCommand}
+                  onStop={handleStopDrive}
+                />
               ) : (
-                <DirectionalPad enabled={canDrive} onDriveCommand={handleDriveCommand} onStop={handleStopDrive} />
+                <DirectionalPad
+                  enabled={isMyTurn}
+                  onDriveCommand={handleDriveCommand}
+                  onStop={handleStopDrive}
+                />
+              )}
+
+              {!isMyTurn && !queueState.activePilotId && (
+                <div className="absolute inset-0 bg-slate-950/60 backdrop-blur-[2px] rounded-xl flex items-center justify-center p-4 z-10">
+                  <button
+                    type="button"
+                    onClick={handleJoinQueue}
+                    className="px-5 py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-extrabold text-xs sm:text-sm shadow-xl shadow-cyan-500/30 border border-cyan-400/50 transition active:scale-95 cursor-pointer"
+                  >
+                    PRENDI I COMANDI (ROVER LIBERO)
+                  </button>
+                </div>
               )}
             </div>
 
-            <div className="mt-5 grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2 text-sm">
-              <MotorMeter label="Motore sinistro" value={leftMotorSpeed} />
-              <MotorMeter label="Motore destro" value={rightMotorSpeed} />
+            {/* Speed Limiter Indicator */}
+            <div className="bg-slate-950/70 rounded-xl px-3 py-2 border border-slate-800 flex items-center justify-between text-xs font-mono">
+              <span className="text-slate-400">Limitatore Velocità:</span>
+              <span className="text-cyan-400 font-bold">
+                {queueState.maxSpeedPercent}% ({queueState.maxSpeedPercent <= 55 ? 'Sicura Open Day' : 'Normale'})
+              </span>
             </div>
-            <p className="mt-3 text-sm text-muted">
-              Velocità limitata al {queueState.maxSpeedPercent}% per l&apos;Open Day.
-            </p>
-          </section>
-
-          <div className="border-t border-rule md:border-r lg:border-r-0 flex flex-col justify-end">
-            <ShellyCard shellyState={shellyState} onToggle={handleToggleShelly} />
           </div>
-        </aside>
+
+          {/* QUEUE MANAGER: The 6-Tablet Fair Rotation (Columns 6-8) */}
+          <div className="lg:col-span-4 flex">
+            <div className="w-full">
+              <QueueManager
+                queueState={queueState}
+                myId={myTabletId}
+                myTabletName={myTabletName}
+                onJoinQueue={handleJoinQueue}
+                onLeaveQueue={handleLeaveQueue}
+              />
+            </div>
+          </div>
+
+          {/* SHELLY 1 RELAY & LAMP CONTROL (Columns 9-12) */}
+          <div className="lg:col-span-3 flex">
+            <div className="w-full">
+              <ShellyCard
+                shellyState={shellyState}
+                onToggle={handleToggleShelly}
+              />
+            </div>
+          </div>
+        </section>
       </main>
+
+      {/* Footer Branding & Copyright */}
+      <footer className="border-t border-slate-800/80 bg-slate-950 px-4 py-3 text-center text-xs text-slate-400 font-mono">
+        <span>I.S. Enrico Fermi - Mantova • Laboratorio di Telecomunicazioni • Architettura Multi-Tablet WebSockets</span>
+      </footer>
 
       {/* Modals */}
       <TeacherSettingsModal
@@ -514,29 +487,5 @@ export default function App() {
         onClose={() => setIsDocsOpen(false)}
       />
     </div>
-  );
-}
-
-/** Barra di un motore: dal centro verso destra in avanti, verso sinistra in retromarcia. */
-function MotorMeter({ label, value }: { label: string; value: number }) {
-  const pct = Math.min(100, Math.abs(value)) / 2;
-  return (
-    <>
-      <span className="text-muted">{label}</span>
-      <div
-        className="relative h-2.5 bg-panel border border-rule"
-        role="meter"
-        aria-label={label}
-        aria-valuemin={-100}
-        aria-valuemax={100}
-        aria-valuenow={value}
-      >
-        <div className="absolute inset-y-0 left-1/2 w-px bg-rule" />
-        <div
-          className="absolute inset-y-0 bg-ink"
-          style={value >= 0 ? { left: '50%', width: `${pct}%` } : { right: '50%', width: `${pct}%` }}
-        />
-      </div>
-    </>
   );
 }

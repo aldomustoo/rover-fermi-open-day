@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Copy, Check, Download } from 'lucide-react';
+import { X, Copy, Check, Download, Cpu, Wrench, ShieldCheck, Terminal, Layers } from 'lucide-react';
 
 interface DocsGuideModalProps {
   isOpen: boolean;
@@ -64,180 +64,246 @@ picam2.set_controls({"AfMode": controls.AfModeEnum.Manual, "LensPosition": 0.5, 
     URL.revokeObjectURL(url);
   };
 
-  const tabs = [
-    { id: 'wiring', label: 'Motori e telecamera' },
-    { id: 'shelly', label: 'Lampada' },
-    { id: 'python', label: 'Codice del rover' },
-    { id: 'launch', label: 'Avvio' },
-  ] as const;
-
-  const pins: Array<[string, string, string, string, string]> = [
-    ['ENA (togli il ponticello)', 'GPIO 12', '32', '26', 'Velocità motore sinistro (PWM)'],
-    ['IN1', 'GPIO 23', '16', '4', 'Direzione motore sinistro A'],
-    ['IN2', 'GPIO 24', '18', '5', 'Direzione motore sinistro B'],
-    ['ENB (togli il ponticello)', 'GPIO 13', '33', '23', 'Velocità motore destro (PWM)'],
-    ['IN3', 'GPIO 17', '11', '0', 'Direzione motore destro A'],
-    ['IN4', 'GPIO 27', '13', '2', 'Direzione motore destro B'],
-    ['GND', 'GND', '6, 14, 20', '–', 'Massa comune'],
-  ];
-
-  const Cmd: React.FC<{ children: React.ReactNode; note?: string }> = ({ children, note }) => (
-    <div className="flex flex-col gap-1">
-      {note && <span className="text-sm text-muted">{note}</span>}
-      <code className="block bg-monitor text-[#e9ebe6] rounded-[4px] px-3 py-2 text-sm overflow-x-auto whitespace-pre select-text">
-        {children}
-      </code>
-    </div>
-  );
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-ink/50"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="docs-title"
-    >
-      <div className="bg-plate border-2 border-ink rounded-[8px] max-w-3xl w-full max-h-[92vh] flex flex-col">
-        <div className="flex items-center justify-between gap-3 px-5 sm:px-6 py-4 border-b border-rule">
-          <h2 id="docs-title" className="font-narrow font-bold text-xl">
-            Come è fatto il rover
-          </h2>
-          <button type="button" onClick={onClose} aria-label="Chiudi" className="p-1.5 rounded-[4px] hover:bg-panel cursor-pointer">
-            <X className="w-5 h-5" aria-hidden />
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md">
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden text-slate-100">
+        {/* Header */}
+        <div className="p-4 sm:p-5 border-b border-slate-800 flex items-center justify-between bg-slate-950/40">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 flex items-center justify-center">
+              <Layers className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="font-extrabold text-base sm:text-lg">
+                Guida Hardware & Step-by-Step Open Day
+              </h3>
+              <p className="text-xs text-slate-400">
+                I.S. Enrico Fermi Mantova • Indirizzo Telecomunicazioni
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+          >
+            <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="flex gap-1 px-4 sm:px-5 border-b border-rule overflow-x-auto" role="tablist">
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              className={`px-3 py-3 text-sm whitespace-nowrap border-b-[3px] -mb-px cursor-pointer ${
-                activeTab === tab.id ? 'border-ink font-semibold' : 'border-transparent text-muted hover:text-ink'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+        {/* Tab Navigation */}
+        <div className="flex border-b border-slate-800 bg-slate-950/60 px-4 gap-2 overflow-x-auto text-xs font-semibold">
+          {[
+            { id: 'wiring', label: '1. Cablaggio L298N & Cam', icon: Wrench },
+            { id: 'shelly', label: '2. Collegamento Lampada', icon: ShieldCheck },
+            { id: 'python', label: '3. Codice Python Raspberry', icon: Cpu },
+            { id: 'launch', label: '4. Avvio & Config LAN', icon: Terminal },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id as typeof activeTab)}
+                className={`py-3 px-3 flex items-center gap-1.5 border-b-2 whitespace-nowrap transition cursor-pointer ${
+                  isActive
+                    ? 'border-cyan-400 text-cyan-300 bg-cyan-950/30'
+                    : 'border-transparent text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
         </div>
 
-        <div className="overflow-y-auto px-5 sm:px-6 py-5 text-base leading-relaxed flex flex-col gap-5 select-text">
+        {/* Modal Body */}
+        <div className="p-4 sm:p-6 overflow-y-auto flex-1 text-xs sm:text-sm text-slate-300 space-y-4">
           {activeTab === 'wiring' && (
-            <>
-              <p className="border-l-4 border-stop pl-3 max-w-[65ch]">
-                Collega sempre un pin <strong>GND</strong> del Raspberry Pi al morsetto <strong>GND</strong> del
-                ponte H L298N. Senza massa comune i motori tremano o non rispondono.
-              </p>
+            <div className="space-y-4">
+              <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300">
+                <strong>⚠️ Regola Fondamentale di Massa Comune:</strong> Collega SEMPRE il pin{' '}
+                <strong>GND del Raspberry Pi</strong> al morsetto <strong>GND dell&apos;L298N</strong>.
+                Senza massa in comune i livelli logici fluttuano e i motori tremano o si bloccano!
+              </div>
+
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm border-collapse">
+                <table className="w-full text-left border-collapse border border-slate-800 rounded-lg overflow-hidden">
                   <thead>
-                    <tr className="border-b-2 border-ink">
-                      <th className="py-2 pr-4 font-semibold">L298N</th>
-                      <th className="py-2 pr-4 font-semibold">GPIO (BCM)</th>
-                      <th className="py-2 pr-4 font-semibold">Pin fisico</th>
-                      <th className="py-2 pr-4 font-semibold">WiringPi</th>
-                      <th className="py-2 font-semibold">A cosa serve</th>
+                    <tr className="bg-slate-950 text-slate-200 border-b border-slate-800 text-xs">
+                      <th className="p-2.5">Segnale L298</th>
+                      <th className="p-2.5">GPIO BCM (Python)</th>
+                      <th className="p-2.5">Pin Fisico</th>
+                      <th className="p-2.5">WiringPi</th>
+                      <th className="p-2.5">Funzione</th>
                     </tr>
                   </thead>
-                  <tbody>
-                    {pins.map((row) => (
-                      <tr key={row[0]} className="border-b border-rule">
-                        <td className="py-2 pr-4 font-semibold">{row[0]}</td>
-                        <td className="py-2 pr-4">{row[1]}</td>
-                        <td className="py-2 pr-4">{row[2]}</td>
-                        <td className="py-2 pr-4 text-muted">{row[3]}</td>
-                        <td className="py-2 text-muted">{row[4]}</td>
-                      </tr>
-                    ))}
+                  <tbody className="divide-y divide-slate-800/60 font-mono text-xs">
+                    <tr className="bg-slate-900/40">
+                      <td className="p-2.5 font-bold text-cyan-300">ENA (togli jumper)</td>
+                      <td className="p-2.5 text-white font-bold">GPIO 12</td>
+                      <td className="p-2.5">Pin 32</td>
+                      <td className="p-2.5 text-slate-400">26</td>
+                      <td className="p-2.5 text-slate-400">PWM Velocità Sinistra</td>
+                    </tr>
+                    <tr>
+                      <td className="p-2.5 font-bold text-cyan-300">IN1</td>
+                      <td className="p-2.5 text-white font-bold">GPIO 23</td>
+                      <td className="p-2.5">Pin 16</td>
+                      <td className="p-2.5 text-slate-400">4</td>
+                      <td className="p-2.5 text-slate-400">Direzione Motore SX (A)</td>
+                    </tr>
+                    <tr className="bg-slate-900/40">
+                      <td className="p-2.5 font-bold text-cyan-300">IN2</td>
+                      <td className="p-2.5 text-white font-bold">GPIO 24</td>
+                      <td className="p-2.5">Pin 18</td>
+                      <td className="p-2.5 text-slate-400">5</td>
+                      <td className="p-2.5 text-slate-400">Direzione Motore SX (B)</td>
+                    </tr>
+                    <tr>
+                      <td className="p-2.5 font-bold text-cyan-300">ENB (togli jumper)</td>
+                      <td className="p-2.5 text-white font-bold">GPIO 13</td>
+                      <td className="p-2.5">Pin 33</td>
+                      <td className="p-2.5 text-slate-400">23</td>
+                      <td className="p-2.5 text-slate-400">PWM Velocità Destra</td>
+                    </tr>
+                    <tr className="bg-slate-900/40">
+                      <td className="p-2.5 font-bold text-cyan-300">IN3</td>
+                      <td className="p-2.5 text-white font-bold">GPIO 17</td>
+                      <td className="p-2.5">Pin 11</td>
+                      <td className="p-2.5 text-slate-400">0</td>
+                      <td className="p-2.5 text-slate-400">Direzione Motore DX (A)</td>
+                    </tr>
+                    <tr>
+                      <td className="p-2.5 font-bold text-cyan-300">IN4</td>
+                      <td className="p-2.5 text-white font-bold">GPIO 27</td>
+                      <td className="p-2.5">Pin 13</td>
+                      <td className="p-2.5 text-slate-400">2</td>
+                      <td className="p-2.5 text-slate-400">Direzione Motore DX (B)</td>
+                    </tr>
+                    <tr className="bg-slate-900/40">
+                      <td className="p-2.5 font-bold text-emerald-300">GND (Massa)</td>
+                      <td className="p-2.5 text-emerald-300 font-bold">GND</td>
+                      <td className="p-2.5">Pin 6, 14, 20</td>
+                      <td className="p-2.5 text-slate-400">-</td>
+                      <td className="p-2.5 text-slate-400">Riferimento 0V Comune</td>
+                    </tr>
                   </tbody>
                 </table>
               </div>
-              <div className="max-w-[65ch]">
-                <h3 className="font-narrow font-bold text-lg mb-1">Camera Module 3 Wide</h3>
-                <p>
-                  Solleva la clip del connettore CAMERA (tra HDMI e jack audio), inserisci il cavo piatto con i
-                  contatti argentati verso la porta HDMI e richiudi la clip. La telecamera usa libcamera e trasmette
-                  a 960×540 con tutto il grandangolo di 120°.
+
+              <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-2">
+                <h4 className="font-bold text-white text-xs sm:text-sm flex items-center gap-2">
+                  <span className="w-2 h-2 rounded-full bg-cyan-400" />
+                  Camera Module 3 Wide (TNBA2004 / IMX708) su Raspberry Pi 3 B v1.2:
+                </h4>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Solleva la clip del connettore <strong>CAMERA</strong> (tra HDMI e jack audio).
+                  Inserisci la flat cable 15-pin con i contatti argentati rivolti verso la porta HDMI e richiudi la clip.
+                  Richiede <strong>libcamera / picamera2</strong> (no legacy camera) ed è configurata a <strong>960×540 (16:9)</strong> con readout completo del sensore (2304×1296) per mantenere tutto il grandangolo 120° con esposizione pulita e fuoco iperfocale stabile anche in movimento.
                 </p>
               </div>
-            </>
+            </div>
           )}
 
           {activeTab === 'shelly' && (
-            <>
-              <p className="max-w-[65ch]">
-                La lampada è comandata da uno Shelly 1: un relè Wi-Fi a contatto pulito tra i morsetti I e O.
-              </p>
-              <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm max-w-[65ch]">
-                <dt className="font-semibold">L e N</dt>
-                <dd>Alimentazione del modulo, fase e neutro 230 V</dd>
-                <dt className="font-semibold">I</dt>
-                <dd>Fase di linea (oppure +12 V in continua)</dd>
-                <dt className="font-semibold">O</dt>
-                <dd>Verso il morsetto della lampada</dd>
-              </dl>
-              <Cmd note="Il server accende e spegne la lampada con questa richiesta in rete locale:">
-                {'http://<IP_LAMPADA>/relay/0?turn=toggle'}
-              </Cmd>
-            </>
+            <div className="space-y-4">
+              <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-3">
+                <h4 className="font-bold text-white text-sm">Schema Collegamento Lampada</h4>
+                <p className="text-xs text-slate-400">
+                  Il modulo di attuazione della lampada utilizza un relè a <strong>contatto pulito (Dry Contact)</strong> isolato tra i morsetti <strong>I (Input)</strong> e <strong>O (Output)</strong>.
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs font-mono">
+                  <div className="p-3 rounded-lg bg-slate-900 border border-slate-800">
+                    <span className="text-amber-400 font-bold block mb-1">Alimentazione Modulo:</span>
+                    <p className="text-slate-300"><strong>L</strong>: Fase 230V AC</p>
+                    <p className="text-slate-300"><strong>N</strong>: Neutro 230V AC</p>
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-900 border border-slate-800">
+                    <span className="text-cyan-400 font-bold block mb-1">Circuito Lampada:</span>
+                    <p className="text-slate-300"><strong>I</strong>: Fase di linea (o +12V DC)</p>
+                    <p className="text-slate-300"><strong>O</strong>: Al morsetto lampada</p>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-lg bg-slate-900/80 border border-slate-800 text-xs">
+                  <span className="font-bold text-slate-200 block mb-1">API HTTP Diretta (LAN):</span>
+                  <code className="text-cyan-400 break-all">http://&lt;IP_LAMPADA&gt;/relay/0?turn=toggle</code>
+                  <p className="text-slate-400 mt-1">
+                    Il server Web inoltra in tempo reale la richiesta e notifica via WebSocket tutti i 6 tablet connessi istantaneamente.
+                  </p>
+                </div>
+              </div>
+            </div>
           )}
 
           {activeTab === 'python' && (
-            <>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-sm text-muted">Estratto di raspberry_pi/robot_controller.py</span>
-                <div className="flex gap-2">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs text-slate-400 font-mono">
+                  File: <strong className="text-white">raspberry_pi/robot_controller.py</strong>
+                </span>
+                <div className="flex items-center gap-2">
                   <button
-                    type="button"
                     onClick={copyToClipboard}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-[4px] border border-rule bg-panel text-sm hover:border-ink cursor-pointer"
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 border border-slate-700 cursor-pointer"
                   >
-                    {copied ? <Check className="w-4 h-4" aria-hidden /> : <Copy className="w-4 h-4" aria-hidden />}
-                    {copied ? 'Copiato' : 'Copia'}
+                    {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copied ? 'Copiato!' : 'Copia'}</span>
                   </button>
                   <button
-                    type="button"
                     onClick={downloadPythonFile}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-[4px] bg-ink text-white text-sm cursor-pointer"
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-semibold text-white cursor-pointer shadow-md"
                   >
-                    <Download className="w-4 h-4" aria-hidden />
-                    Scarica
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Scarica .py</span>
                   </button>
                 </div>
               </div>
-              <pre className="bg-monitor text-[#e9ebe6] rounded-[4px] p-3 text-xs leading-relaxed max-h-72 overflow-auto select-text">
-                {pythonScriptPreview}
-              </pre>
-              <p className="text-sm text-muted max-w-[65ch]">
-                Se il rover non riceve comandi per 0,7 secondi ferma i motori da solo, così un Wi-Fi che cade non lo
-                lascia andare a sbattere.
+
+              <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 font-mono text-[11px] leading-relaxed max-h-64 overflow-y-auto text-cyan-300">
+                <pre>{pythonScriptPreview}</pre>
+              </div>
+
+              <p className="text-xs text-slate-400">
+                Include Watchdog di sicurezza: se la connessione Wi-Fi o il server non inviano pacchetti per &gt;400ms, i motori si arrestano all&apos;istante per evitare urti.
               </p>
-            </>
+            </div>
           )}
 
           {activeTab === 'launch' && (
-            <>
-              <section className="flex flex-col gap-2">
-                <h3 className="font-narrow font-bold text-lg">Server in laboratorio</h3>
-                <Cmd>{'npm install && npm run build\nPORT=8080 NODE_ENV=production npm start'}</Cmd>
-              </section>
-              <section className="flex flex-col gap-2">
-                <h3 className="font-narrow font-bold text-lg">Raspberry Pi del rover</h3>
-                <Cmd note="Controlla che la telecamera sia vista:">rpicam-hello --list-cameras</Cmd>
-                <Cmd note="Installa le librerie:">sudo apt install -y python3-picamera2 python3-gpiozero python3-websocket</Cmd>
-                <Cmd note="Avvia il rover indicando l'indirizzo del server:">python3 robot_controller.py --server ws://192.168.1.100:8080</Cmd>
-              </section>
-              <section className="flex flex-col gap-2 max-w-[65ch]">
-                <h3 className="font-narrow font-bold text-lg">Tablet</h3>
-                <p>
-                  Su ogni tablet apri <code className="bg-panel px-1.5 rounded-[3px]">http://192.168.1.100:8080</code> e
-                  scegli in alto il numero della postazione. Tutti vedono il video; guida un tablet alla volta, a turno.
+            <div className="space-y-3">
+              <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-2">
+                <h4 className="font-bold text-white text-sm">Avvio su Server Centrale (porta 8080 LAN):</h4>
+                <div className="bg-slate-900 p-3 rounded-lg font-mono text-xs text-cyan-300 space-y-1.5 border border-slate-800">
+                  <p className="text-slate-400"># Sul PC/Server in laboratorio</p>
+                  <p className="text-slate-100">npm install &amp;&amp; npm run build</p>
+                  <p className="text-emerald-400">PORT=8080 NODE_ENV=production npm start</p>
+                </div>
+              </div>
+
+              <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-2">
+                <h4 className="font-bold text-white text-sm">Avvio su Raspberry Pi 3 B v1.2 (OS 32-bit Desktop):</h4>
+                <div className="bg-slate-900 p-3 rounded-lg font-mono text-xs text-cyan-300 space-y-1.5 border border-slate-800">
+                  <p className="text-slate-400"># 1. Verifica Camera Module 3 Wide (IMX708)</p>
+                  <p className="text-slate-100">rpicam-hello --list-cameras</p>
+                  <p className="mt-2 text-slate-400"># 2. Installa dipendenze Python</p>
+                  <p className="text-slate-100">sudo apt install -y python3-picamera2 python3-gpiozero python3-websocket</p>
+                  <p className="mt-2 text-slate-400"># 3. Avvia il controller verso il server LAN</p>
+                  <p className="text-emerald-400">python3 robot_controller.py --server ws://192.168.1.100:8080</p>
+                </div>
+              </div>
+
+              <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 space-y-2">
+                <h4 className="font-bold text-white text-sm">Connessione dei 6 Tablet:</h4>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Apri Chrome su ciascun tablet e vai a: <code className="text-cyan-400 bg-slate-900 px-2 py-0.5 rounded">http://192.168.1.100:8080</code>.
+                  Seleziona in alto la postazione (<code className="text-white">Tablet #1</code> .. <code className="text-white">#6</code>).
+                  Tutti vedono lo stream video da <code className="text-white">:8081/stream.mjpg</code> e lo stato della lampada; la guida ruota a turni di 30s.
                 </p>
-              </section>
-            </>
+              </div>
+            </div>
           )}
         </div>
       </div>

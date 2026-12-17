@@ -1,4 +1,5 @@
 import React, { useRef, useState, useEffect, useCallback } from 'react';
+import { Navigation } from 'lucide-react';
 
 interface TouchJoystickProps {
   enabled: boolean;
@@ -16,7 +17,7 @@ export const TouchJoystick: React.FC<TouchJoystickProps> = ({
   const [knobPos, setKnobPos] = useState({ x: 0, y: 0 });
   const activePointerId = useRef<number | null>(null);
 
-  const maxRadius = 58; // raggio utile in pixel (contenitore 192px, manopola 80px)
+  const maxRadius = 55; // pixels radius for joystick boundary
 
   const updatePosition = useCallback(
     (clientX: number, clientY: number) => {
@@ -107,49 +108,63 @@ export const TouchJoystick: React.FC<TouchJoystickProps> = ({
   }, [enabled, isDragging, onStop]);
 
   return (
-    <div className="flex flex-col items-center">
+    <div className="flex flex-col items-center justify-center">
+      <div className="flex items-center gap-1.5 text-xs font-mono text-slate-400 mb-2">
+        <Navigation className="w-3.5 h-3.5 text-cyan-400" />
+        <span className="font-semibold uppercase tracking-wider">Joystick Tattile</span>
+      </div>
+
       <div
         ref={containerRef}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
-        role="application"
-        aria-label="Joystick: trascina il cerchio per guidare il rover"
-        aria-disabled={!enabled}
-        className={`relative w-48 h-48 rounded-full flex items-center justify-center touch-none select-none border-2 ${
-          enabled ? 'bg-[#c4c8c1] border-ink' : 'bg-[#cdd0ca] border-rule'
+        className={`relative w-36 h-36 sm:w-40 sm:h-40 rounded-full border-2 transition-all flex items-center justify-center touch-none select-none ${
+          enabled
+            ? isDragging
+              ? 'border-emerald-400/80 bg-slate-900/90 shadow-lg shadow-emerald-500/20'
+              : 'border-cyan-500/50 bg-slate-900/60 shadow-inner'
+            : 'border-slate-800 bg-slate-950/80 opacity-50 cursor-not-allowed'
         }`}
       >
-        {/* Assi avanti/indietro e sinistra/destra */}
-        <div className="absolute inset-4 pointer-events-none" aria-hidden>
-          <div className="absolute top-1/2 left-0 right-0 h-px bg-rule" />
-          <div className="absolute left-1/2 top-0 bottom-0 w-px bg-rule" />
+        {/* Crosshair guidelines */}
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+          <div className="w-full h-px bg-slate-800/80" />
+          <div className="absolute h-full w-px bg-slate-800/80" />
         </div>
-        <span className="absolute top-2 text-xs text-muted pointer-events-none" aria-hidden>avanti</span>
-        <span className="absolute bottom-2 text-xs text-muted pointer-events-none" aria-hidden>indietro</span>
 
+        {/* Center resting ring */}
+        <div className="w-10 h-10 rounded-full border border-slate-700/60 pointer-events-none" />
+
+        {/* Dynamic Draggable Knob */}
         <div
-          className={`pointer-events-none absolute w-20 h-20 rounded-full border-2 ${
-            isDragging ? 'duration-0' : 'transition-transform duration-200 ease-out'
+          className={`pointer-events-none absolute w-16 h-16 sm:w-18 sm:h-18 rounded-full flex items-center justify-center shadow-2xl transition-transform ${
+            isDragging ? 'duration-0' : 'duration-200 ease-out'
           } ${
             enabled
               ? isDragging
-                ? 'bg-signal border-ink'
-                : 'bg-ink border-ink'
-              : 'bg-rule border-rule'
+                ? 'bg-gradient-to-br from-emerald-400 to-teal-600 text-slate-950 shadow-emerald-500/40 scale-105'
+                : 'bg-gradient-to-br from-cyan-500 to-blue-600 text-white shadow-cyan-500/30'
+              : 'bg-slate-800 text-slate-500'
           }`}
-          style={{ transform: `translate(${knobPos.x}px, ${knobPos.y}px)` }}
-        />
+          style={{
+            transform: `translate(${knobPos.x}px, ${knobPos.y}px)`,
+          }}
+        >
+          <div className="w-6 h-6 rounded-full border-2 border-white/40 flex items-center justify-center">
+            <div className="w-2 h-2 rounded-full bg-white" />
+          </div>
+        </div>
       </div>
 
-      <p className="mt-3 text-sm text-muted text-center">
+      <span className="text-[11px] font-mono text-slate-500 mt-2">
         {enabled
           ? isDragging
-            ? 'Rilascia per fermarti'
-            : 'Trascina il cerchio per guidare'
-          : 'Si attiva quando è il tuo turno'}
-      </p>
+            ? 'Trascinando • Motori attivi'
+            : 'Tocca e trascina per guidare'
+          : 'Controlli bloccati (In coda)'}
+      </span>
     </div>
   );
 };

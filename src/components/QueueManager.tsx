@@ -1,173 +1,182 @@
 import React from 'react';
+import { Clock, UserCheck, Users, ArrowRight, UserX, Award } from 'lucide-react';
 import type { QueueState } from '../types';
 
-/** "Tablet #3" → "Tablet 3" */
-export const tabletLabel = (name: string | null | undefined) => (name ?? '').replace('#', '');
-
-interface TurnPanelProps {
+interface QueueManagerProps {
   queueState: QueueState;
   myId: string;
-  serverOnline: boolean;
-  /** Rover acceso e collegato al server: senza, nessuno può prendere la guida. */
-  roverOnline: boolean;
+  myTabletName: string;
   onJoinQueue: () => void;
   onLeaveQueue: () => void;
 }
 
-/**
- * Il riquadro del turno: dice a chi guarda il tablet se può guidare adesso,
- * quando toccherà a lui, o chi sta guidando. Quando è il suo turno diventa
- * giallo segnale con il conto alla rovescia grande.
- */
-export const TurnPanel: React.FC<TurnPanelProps> = ({
+export const QueueManager: React.FC<QueueManagerProps> = ({
   queueState,
   myId,
-  serverOnline,
-  roverOnline,
+  myTabletName,
   onJoinQueue,
   onLeaveQueue,
 }) => {
   const isMyTurn = queueState.activePilotId === myId;
   const queueIndex = queueState.queue.findIndex((q) => q.id === myId);
   const isInQueue = queueIndex !== -1;
-  const slot = queueState.slotDurationSec || 30;
-  const remaining = Math.max(0, queueState.timeRemainingSec);
-  const progress = Math.max(0, Math.min(100, (remaining / slot) * 100));
 
-  if (isMyTurn) {
-    return (
-      <section className="bg-signal text-ink p-5 sm:p-6" aria-live="polite">
-        <div className="flex items-end justify-between gap-4">
-          <h2 className="font-wide font-black text-3xl sm:text-4xl leading-[0.95]">
-            Tocca
-            <br />a te
-          </h2>
-          <p className="text-right leading-none">
-            <span className="block font-wide font-black text-7xl sm:text-8xl leading-[0.8]">{remaining}</span>
-            <span className="text-base font-semibold">secondi</span>
-          </p>
-        </div>
-        <div className="mt-4 h-2 bg-ink/15" aria-hidden>
-          <div className="h-full bg-ink transition-[width] duration-1000 ease-linear" style={{ width: `${progress}%` }} />
-        </div>
-        {!roverOnline && (
-          <p className="mt-3 text-base font-semibold">
-            Il rover si è scollegato: il tempo è in pausa e riparte quando torna.
-          </p>
-        )}
-        <button
-          type="button"
-          onClick={onLeaveQueue}
-          className="mt-4 w-full py-2.5 rounded-[4px] border-2 border-ink font-semibold hover:bg-ink hover:text-signal cursor-pointer"
-        >
-          Passa il turno
-        </button>
-      </section>
-    );
-  }
-
-  if (isInQueue) {
-    const waitSec = queueIndex * slot + (queueState.activePilotId ? remaining : 0);
-    return (
-      <section className="p-5 sm:p-6" aria-live="polite">
-        <h2 className="font-narrow font-bold text-2xl sm:text-3xl leading-tight">
-          Sei {queueIndex + 1}° in coda
-        </h2>
-        <p className="mt-2 text-base text-muted">
-          {roverOnline
-            ? `Tocca a te tra circa ${waitSec} secondi. Il joystick si attiva da solo.`
-            : 'Coda in pausa: il rover non è collegato. Riparte appena torna.'}
-        </p>
-        {queueState.activePilotName && (
-          <p className="mt-3 text-base">Ora guida {tabletLabel(queueState.activePilotName)}.</p>
-        )}
-        <button
-          type="button"
-          onClick={onLeaveQueue}
-          className="mt-5 w-full py-3 rounded-[4px] border border-rule bg-panel font-semibold hover:border-ink cursor-pointer"
-        >
-          Esci dalla coda
-        </button>
-      </section>
-    );
-  }
-
-  const roverFree = !queueState.activePilotId;
-  return (
-    <section className="p-5 sm:p-6" aria-live="polite">
-      {!roverOnline ? (
-        <>
-          <h2 className="font-narrow font-bold text-2xl sm:text-3xl leading-tight">Il rover è spento</h2>
-          <p className="mt-2 text-base text-muted">
-            La guida non è disponibile finché il rover non si collega al server.
-          </p>
-        </>
-      ) : roverFree ? (
-        <>
-          <h2 className="font-narrow font-bold text-2xl sm:text-3xl leading-tight">Il rover è libero</h2>
-          <p className="mt-2 text-base text-muted">Hai {slot} secondi per guidarlo.</p>
-        </>
-      ) : (
-        <>
-          <h2 className="font-narrow font-bold text-2xl sm:text-3xl leading-tight">
-            Guida {tabletLabel(queueState.activePilotName)}
-          </h2>
-          <p className="mt-2 text-base text-muted">
-            Ancora {remaining} secondi. Mettiti in coda per guidare dopo.
-          </p>
-        </>
-      )}
-      <button
-        type="button"
-        onClick={onJoinQueue}
-        disabled={!serverOnline || !roverOnline}
-        className="mt-5 w-full py-3.5 rounded-[4px] bg-ink text-white text-lg font-semibold hover:bg-[#333733] active:translate-y-px disabled:bg-rule disabled:text-muted cursor-pointer"
-      >
-        {roverFree ? 'Guida adesso' : 'Mettiti in coda'}
-      </button>
-      {!serverOnline && (
-        <p className="mt-2 text-sm text-stop">Il tablet non è collegato al server. Controlla il Wi-Fi.</p>
-      )}
-    </section>
-  );
-};
-
-interface QueueListProps {
-  queueState: QueueState;
-  myId: string;
-}
-
-/** Ordine di guida: chi guida ora e chi aspetta, nell'ordine in cui toccherà. */
-export const QueueList: React.FC<QueueListProps> = ({ queueState, myId }) => {
-  const isEmpty = !queueState.activePilotName && queueState.queue.length === 0;
+  const totalTime = queueState.slotDurationSec || 30;
+  const progressPercent = Math.max(0, Math.min(100, (queueState.timeRemainingSec / totalTime) * 100));
 
   return (
-    <section className="flex flex-wrap items-baseline gap-x-5 gap-y-2 text-base" aria-label="Ordine di guida">
-      <h2 className="font-narrow font-bold text-lg">Ordine di guida</h2>
-      {isEmpty ? (
-        <p className="text-muted">Nessuno in coda.</p>
-      ) : (
-        <ol className="flex flex-wrap items-baseline gap-x-5 gap-y-2">
-          {queueState.activePilotName && (
-            <li className="flex items-center gap-2">
-              <span className="lamp bg-signal" />
-              <span className={queueState.activePilotId === myId ? 'font-bold' : ''}>
-                {tabletLabel(queueState.activePilotName)}
+    <div className="bg-slate-900/80 backdrop-blur-md rounded-2xl border border-slate-800 p-4 sm:p-5 shadow-xl flex flex-col justify-between gap-4">
+      {/* Header */}
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <Clock className="w-5 h-5 text-cyan-400" />
+          <h3 className="font-bold text-sm sm:text-base text-slate-100">
+            Gestione Turni Pilota (6 Tablet)
+          </h3>
+        </div>
+        <div className="flex items-center gap-1.5 text-xs font-mono text-slate-400 bg-slate-950/60 px-2.5 py-1 rounded-full border border-slate-800">
+          <Users className="w-3.5 h-3.5 text-cyan-400" />
+          <span>In coda: {queueState.queue.length}</span>
+        </div>
+      </div>
+
+      {/* Main Status Display */}
+      {isMyTurn ? (
+        <div className="bg-gradient-to-r from-emerald-950/60 to-teal-950/60 border border-emerald-500/50 rounded-xl p-4 flex flex-col gap-3 shadow-lg shadow-emerald-500/10">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <div className="w-10 h-10 rounded-full bg-emerald-500 text-slate-950 flex items-center justify-center font-black animate-bounce shadow-md">
+                <Award className="w-6 h-6" />
+              </div>
+              <div>
+                <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
+                  Accesso Esclusivo Ai Comandi
+                </span>
+                <h4 className="font-extrabold text-base sm:text-lg text-white">
+                  Tocca a te! ({myTabletName})
+                </h4>
+              </div>
+            </div>
+
+            {/* Countdown Badge */}
+            <div className="text-right">
+              <span className="text-2xl font-black font-mono text-emerald-300">
+                {queueState.timeRemainingSec}s
               </span>
-              <span className="text-muted">guida</span>
-            </li>
+              <p className="text-[10px] font-mono text-emerald-400/80">rimanenti</p>
+            </div>
+          </div>
+
+          {/* Progress Bar */}
+          <div className="w-full bg-slate-800/80 h-2.5 rounded-full overflow-hidden border border-slate-700/50">
+            <div
+              className="h-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-1000 ease-linear rounded-full"
+              style={{ width: `${progressPercent}%` }}
+            />
+          </div>
+
+          <button
+            onClick={onLeaveQueue}
+            className="w-full py-2.5 rounded-lg bg-emerald-900/40 hover:bg-emerald-900/70 border border-emerald-600/50 text-emerald-200 text-xs font-bold transition active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2"
+          >
+            <UserX className="w-4 h-4" />
+            <span>Cedi Turno Al Prossimo Studente</span>
+          </button>
+        </div>
+      ) : isInQueue ? (
+        <div className="bg-amber-950/40 border border-amber-500/40 rounded-xl p-4 flex flex-col gap-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-300 flex items-center justify-center font-bold text-sm">
+                #{queueIndex + 1}
+              </div>
+              <div>
+                <span className="text-xs font-semibold text-amber-400 uppercase tracking-wide">
+                  Sei in coda
+                </span>
+                <p className="text-sm font-bold text-slate-100">
+                  Tocca a te tra circa ~{(queueIndex * totalTime) + queueState.timeRemainingSec}s
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <p className="text-xs text-slate-300">
+            Attualmente guida:{' '}
+            <span className="font-bold text-amber-300">
+              {queueState.activePilotName || 'Nessuno'}
+            </span>
+            . Il tuo tablet riceverà il controllo automaticamente al termine del turno!
+          </p>
+
+          <button
+            onClick={onLeaveQueue}
+            className="w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs font-semibold transition active:scale-[0.98] cursor-pointer"
+          >
+            Esci Dalla Coda
+          </button>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-3">
+          {/* Active pilot status */}
+          <div className="bg-slate-950/60 rounded-xl p-3 border border-slate-800 flex items-center justify-between text-xs">
+            <div className="flex items-center gap-2">
+              <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-pulse" />
+              <span className="text-slate-400">Pilota in carica:</span>
+              <span className="font-bold text-cyan-300">
+                {queueState.activePilotName || 'Nessuno (Rover fermo)'}
+              </span>
+            </div>
+            {queueState.activePilotId && (
+              <span className="font-mono text-slate-400">
+                {queueState.timeRemainingSec}s rimasti
+              </span>
+            )}
+          </div>
+
+          {/* Join Queue CTA Button */}
+          <button
+            onClick={onJoinQueue}
+            className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-extrabold text-sm tracking-wide shadow-lg shadow-cyan-500/25 transition active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2 border border-cyan-400/40"
+          >
+            <UserCheck className="w-5 h-5 text-white" />
+            <span>PRENOTA TURNO DI GUIDA ({totalTime}s)</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Visual Queue list */}
+      <div className="border-t border-slate-800 pt-3">
+        <span className="text-[11px] font-mono text-slate-400 uppercase tracking-wider block mb-2">
+          Postazioni Tablet in Linea:
+        </span>
+        <div className="flex flex-wrap gap-1.5">
+          {queueState.activePilotName && (
+            <span className="text-xs px-2.5 py-1 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold flex items-center gap-1">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
+              {queueState.activePilotName} (Guida)
+            </span>
           )}
           {queueState.queue.map((item, idx) => (
-            <li key={item.id} className="flex items-baseline gap-1.5">
-              <span className="text-muted">{idx + 1}.</span>
-              <span className={item.id === myId ? 'font-bold underline underline-offset-4' : ''}>
-                {tabletLabel(item.name)}
-              </span>
-              {item.id === myId && <span className="text-muted">(tu)</span>}
-            </li>
+            <span
+              key={item.id}
+              className={`text-xs px-2.5 py-1 rounded-md border font-mono ${
+                item.id === myId
+                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 font-bold'
+                  : 'bg-slate-800/60 text-slate-400 border-slate-700/60'
+              }`}
+            >
+              #{idx + 1} {item.name}
+            </span>
           ))}
-        </ol>
-      )}
-    </section>
+          {!queueState.activePilotName && queueState.queue.length === 0 && (
+            <span className="text-xs text-slate-500 italic">
+              Nessun tablet in coda al momento.
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
   );
 };

@@ -1,75 +1,19 @@
 @import "tailwindcss";
-@import "@fontsource-variable/archivo/wdth.css";
-
-/*
- * Pannello da laboratorio: grigio armadio elettrico (RAL 7035), inchiostro nero,
- * tre colori di segnale con un solo significato ciascuno:
- *   giallo = è il tuo turno · rosso = stop / guasto · verde = collegato
- */
-@theme {
-  --font-sans: 'Archivo Variable', 'Archivo', system-ui, sans-serif;
-
-  --color-panel: #d6d9d3;
-  --color-plate: #e9ebe6;
-  --color-rule: #a7aca4;
-  --color-muted: #5b605b;
-  --color-ink: #191b1a;
-  --color-monitor: #000000;
-  --color-signal: #f5b400;
-  --color-stop: #c1121c;
-  --color-go: #00834f;
-}
 
 @layer base {
-  html,
-  body {
+  html, body {
     overscroll-behavior-y: none;
     -webkit-tap-highlight-color: transparent;
     user-select: none;
-    background-color: var(--color-panel);
-    color: var(--color-ink);
-    font-family: var(--font-sans);
-    font-variant-numeric: tabular-nums;
-    -webkit-font-smoothing: antialiased;
-  }
-
-  :focus-visible {
-    outline: 3px solid var(--color-ink);
-    outline-offset: 2px;
-  }
-
-  button:disabled {
-    cursor: not-allowed;
-  }
-
-  code,
-  pre {
-    font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+    background-color: #020617;
   }
 }
 
-/* Larghezze del carattere variabile: stretto per le etichette, largo per i numeri grandi */
-@utility font-narrow {
-  font-stretch: 75%;
-}
-@utility font-wide {
-  font-stretch: 125%;
+@keyframes fadeIn {
+  from { opacity: 0; transform: scale(0.97); }
+  to { opacity: 1; transform: scale(1); }
 }
 
-/* Spia luminosa: l'unico elemento "acceso" del pannello */
-@utility lamp {
-  display: inline-block;
-  width: 0.625rem;
-  height: 0.625rem;
-  border-radius: 9999px;
-  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.35);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    transition-duration: 0.01ms !important;
-    animation-duration: 0.01ms !important;
-  }
+.animate-fade-in {
+  animation: fadeIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }

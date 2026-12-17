@@ -1,5 +1,18 @@
 import React, { useState, useEffect } from 'react';
-import { X, CheckCircle2 } from 'lucide-react';
+import {
+  X,
+  Lock,
+  Unlock,
+  Settings,
+  Sliders,
+  Shield,
+  AlertTriangle,
+  CheckCircle2,
+  ArrowLeftRight,
+  RotateCcw,
+  Play,
+  Cpu,
+} from 'lucide-react';
 import type { QueueState, ShellyState, RobotState, MotorCalibration } from '../types';
 
 interface TeacherSettingsModalProps {
@@ -82,7 +95,7 @@ export const TeacherSettingsModal: React.FC<TeacherSettingsModalProps> = ({
     });
     if (ok) {
       setSaveSuccess(true);
-      setStatusNotice('Impostazioni salvate.');
+      setStatusNotice('Configurazione e calibrazione sincronizzate.');
       setTimeout(() => setSaveSuccess(false), 2000);
     }
   };
@@ -94,222 +107,351 @@ export const TeacherSettingsModal: React.FC<TeacherSettingsModalProps> = ({
       motorCalibration: nextCal,
     });
     if (ok) {
-      setStatusNotice('Calibrazione inviata al rover.');
+      setStatusNotice('Calibrazione inviata in tempo reale al Raspberry Pi.');
     }
   };
 
   const triggerTest = async (label: string, left: number, right: number) => {
     if (!robotState.connected) {
-      setStatusNotice('Il rover non è collegato: accendilo e riprova.');
+      setStatusNotice('Attenzione: Rover offline, impossibile eseguire il test sui motori.');
       return;
     }
     const ok = await onTestMotor(activePin, left, right);
     setStatusNotice(
       ok
-        ? `Prova inviata: ${label.toLowerCase()} (sinistro ${left}%, destro ${right}%).`
-        : 'La prova non è partita: il server non ha risposto.'
+        ? `Impulso test inviato: ${label} (SX=${left}%, DX=${right}%)`
+        : 'Errore invio test motori.'
     );
   };
 
-  const choice = (active: boolean) =>
-    `py-2.5 px-2 rounded-[4px] border text-sm cursor-pointer ${
-      active ? 'bg-ink border-ink text-white font-semibold' : 'bg-panel border-rule hover:border-ink'
-    }`;
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-ink/50"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="teacher-title"
-    >
-      <div className="bg-plate border-2 border-ink rounded-[8px] max-w-xl w-full max-h-[92vh] flex flex-col">
-        <div className="flex items-center justify-between gap-3 px-5 sm:px-6 py-4 border-b border-rule">
-          <h2 id="teacher-title" className="font-narrow font-bold text-xl">
-            Impostazioni docenti
-          </h2>
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-xl w-full p-5 sm:p-6 shadow-2xl relative text-slate-100 flex flex-col gap-4">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400">
+              {isUnlocked ? <Unlock className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
+            </div>
+            <div>
+              <h3 className="font-bold text-base sm:text-lg">Pannello Docenti &amp; Tecnici</h3>
+              <p className="text-xs text-slate-400">I.S. Enrico Fermi - Telecomunicazioni</p>
+            </div>
+          </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Chiudi"
-            className="p-1.5 rounded-[4px] hover:bg-panel cursor-pointer"
+            aria-label="Chiudi pannello docenti"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
           >
-            <X className="w-5 h-5" aria-hidden />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
         {!isUnlocked ? (
-          <form onSubmit={handleUnlock} className="px-5 sm:px-6 py-5 flex flex-col gap-4">
-            <p className="text-base text-muted max-w-[60ch]">
-              Qui si cambiano durata dei turni, velocità e calibrazione dei motori. Serve il PIN dei docenti.
-            </p>
-            <label className="flex flex-col gap-1.5">
-              <span className="text-sm font-semibold">PIN</span>
+          <form onSubmit={handleUnlock} className="flex flex-col gap-4 py-3">
+            <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800 text-xs text-slate-300">
+              <p>
+                L&apos;interfaccia studenti è protetta per evitare manomissioni accidentali durante l&apos;Open Day.
+                Inserisci il PIN docente per modificare le impostazioni di rete, calibrazione motori e sicurezza.
+              </p>
+              <p className="mt-1 font-mono text-cyan-400">
+                PIN predefinito: <code className="bg-slate-800 px-1.5 py-0.5 rounded text-white">fermi</code> oppure{' '}
+                <code className="bg-slate-800 px-1.5 py-0.5 rounded text-white">1234</code>
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                PIN di Sblocco Docente:
+              </label>
               <input
                 type="password"
-                inputMode="text"
                 value={pinInput}
                 onChange={(e) => {
                   setPinInput(e.target.value);
                   setPinError(false);
                 }}
-                className="w-full px-3 py-2.5 rounded-[4px] bg-white border border-rule text-lg tracking-widest focus:border-ink"
+                placeholder="es. fermi"
+                className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono text-center tracking-widest focus:outline-none focus:border-cyan-500"
                 autoFocus
               />
-              {pinError && <span className="text-sm text-stop">PIN non corretto.</span>}
-            </label>
+              {pinError && (
+                <span className="text-xs text-rose-400 mt-1 block font-semibold">
+                  PIN non corretto. Riprova.
+                </span>
+              )}
+            </div>
+
             <button
               type="submit"
-              className="w-full py-3 rounded-[4px] bg-ink text-white font-semibold hover:bg-[#333733] cursor-pointer"
+              className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold text-sm tracking-wide transition shadow-lg shadow-amber-500/20 active:scale-[0.98] cursor-pointer"
             >
-              Sblocca
+              SBLOCCA IMPOSTAZIONI
             </button>
           </form>
         ) : (
-          <div className="overflow-y-auto px-5 sm:px-6 py-5 flex flex-col gap-7">
-            <fieldset className="flex flex-col gap-2">
-              <legend className="font-narrow font-bold text-lg mb-2">Durata di ogni turno</legend>
-              <div className="grid grid-cols-4 gap-2">
-                {[20, 30, 45, 60].map((sec) => (
-                  <button key={sec} type="button" onClick={() => setSlotDuration(sec)} className={choice(slotDuration === sec)}>
-                    {sec} s
-                  </button>
-                ))}
-              </div>
-            </fieldset>
-
-            <fieldset className="flex flex-col gap-2">
-              <legend className="font-narrow font-bold text-lg mb-2">Velocità massima dei motori</legend>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {[
-                  { val: 40, label: '40% lenta' },
-                  { val: 55, label: '55% consigliata' },
-                  { val: 75, label: '75%' },
-                  { val: 100, label: '100% piena' },
-                ].map((item) => (
-                  <button key={item.val} type="button" onClick={() => setSpeedLimit(item.val)} className={choice(speedLimit === item.val)}>
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-            </fieldset>
-
-            <fieldset className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <legend className="font-narrow font-bold text-lg mb-2">Indirizzi in rete</legend>
-              <label className="flex flex-col gap-1.5 text-sm">
-                <span className="font-semibold">Raspberry Pi del rover</span>
-                <input
-                  type="text"
-                  value={robotIp}
-                  onChange={(e) => setRobotIp(e.target.value)}
-                  placeholder="192.168.1.100"
-                  className="px-3 py-2 rounded-[4px] bg-white border border-rule font-mono focus:border-ink"
-                />
-              </label>
-              <label className="flex flex-col gap-1.5 text-sm">
-                <span className="font-semibold">Lampada (Shelly)</span>
-                <input
-                  type="text"
-                  value={shellyIp}
-                  onChange={(e) => setShellyIp(e.target.value)}
-                  placeholder="Vuoto = indirizzo predefinito"
-                  className="px-3 py-2 rounded-[4px] bg-white border border-rule font-mono focus:border-ink"
-                />
-              </label>
-            </fieldset>
-
-            <div className="flex flex-col sm:flex-row gap-2">
-              <button
-                type="button"
-                onClick={handleSave}
-                className="flex-1 py-3 rounded-[4px] bg-ink text-white font-semibold hover:bg-[#333733] cursor-pointer flex items-center justify-center gap-2"
-              >
-                {saveSuccess && <CheckCircle2 className="w-4 h-4" aria-hidden />}
-                {saveSuccess ? 'Impostazioni salvate' : 'Salva impostazioni'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onEmergencyStop();
-                  setStatusNotice('Motori fermati.');
-                }}
-                className="py-3 px-5 rounded-[4px] bg-stop text-white font-semibold border-2 border-ink cursor-pointer"
-              >
-                Ferma i motori
-              </button>
-            </div>
-
-            <fieldset className="flex flex-col gap-4 border-t border-rule pt-6">
-              <legend className="sr-only">Calibrazione motori</legend>
-              <div className="flex items-baseline justify-between gap-3">
-                <h3 className="font-narrow font-bold text-lg">Calibrazione motori</h3>
-                <span className="flex items-center gap-2 text-sm">
-                  <span className={`lamp ${robotState.connected ? 'bg-go' : 'bg-stop'}`} />
-                  {robotState.connected ? `Rover collegato, CPU ${robotState.cpuTemp} °C` : 'Rover non collegato'}
+          <div className="flex flex-col gap-4 py-1 max-h-[75vh] overflow-y-auto pr-1">
+            {/* Live Motor Calibration L298N */}
+            <div className="p-3.5 rounded-xl bg-slate-950/80 border border-cyan-500/30 flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-xs font-bold text-cyan-300 uppercase tracking-wider">
+                  <Cpu className="w-4 h-4" />
+                  Calibrazione Motori L298N (Live)
+                </span>
+                <span
+                  className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                    robotState.connected
+                      ? 'bg-emerald-950/60 text-emerald-400 border-emerald-700/60'
+                      : 'bg-rose-950/60 text-rose-400 border-rose-700/60'
+                  }`}
+                >
+                  {robotState.connected ? 'PI CONNESSO' : 'PI OFFLINE'}
                 </span>
               </div>
-              <p className="text-sm text-muted max-w-[60ch]">
-                Queste modifiche arrivano subito al rover, senza premere Salva.
-              </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <button type="button" aria-pressed={cal.invertLeft} onClick={() => applyCalibrationLive({ ...cal, invertLeft: !cal.invertLeft })} className={choice(cal.invertLeft)}>
-                  Inverti sinistro
+                <button
+                  type="button"
+                  onClick={() => applyCalibrationLive({ ...cal, invertLeft: !cal.invertLeft })}
+                  className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                    cal.invertLeft
+                      ? 'bg-amber-500/20 border-amber-400 text-amber-300'
+                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Inverti SX: {cal.invertLeft ? 'ON' : 'OFF'}</span>
                 </button>
-                <button type="button" aria-pressed={cal.invertRight} onClick={() => applyCalibrationLive({ ...cal, invertRight: !cal.invertRight })} className={choice(cal.invertRight)}>
-                  Inverti destro
+
+                <button
+                  type="button"
+                  onClick={() => applyCalibrationLive({ ...cal, invertRight: !cal.invertRight })}
+                  className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                    cal.invertRight
+                      ? 'bg-amber-500/20 border-amber-400 text-amber-300'
+                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Inverti DX: {cal.invertRight ? 'ON' : 'OFF'}</span>
                 </button>
-                <button type="button" aria-pressed={cal.swapMotors} onClick={() => applyCalibrationLive({ ...cal, swapMotors: !cal.swapMotors })} className={choice(cal.swapMotors)}>
-                  Scambia sinistro e destro
+
+                <button
+                  type="button"
+                  onClick={() => applyCalibrationLive({ ...cal, swapMotors: !cal.swapMotors })}
+                  className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                    cal.swapMotors
+                      ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
+                      : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5" />
+                  <span>Scambia SX↔DX: {cal.swapMotors ? 'ON' : 'OFF'}</span>
                 </button>
               </div>
 
-              <div className="flex flex-col gap-2">
-                <span className="text-sm font-semibold">Spinta minima, se i motori ronzano ma non partono</span>
-                <div className="grid grid-cols-4 gap-2">
+              {/* Anti-stall / PWM deadband */}
+              <div>
+                <span className="block text-[11px] font-semibold text-slate-400 mb-1.5">
+                  Compensazione Spunto PWM (se i motori ronzano ma non partono a bassa velocità):
+                </span>
+                <div className="grid grid-cols-4 gap-1.5">
                   {[
-                    { val: 0, label: 'Nessuna' },
-                    { val: 55, label: '55%' },
-                    { val: 70, label: '70%' },
-                    { val: 100, label: 'Sempre 100%' },
+                    { val: 0, label: 'Normale' },
+                    { val: 55, label: 'Min 55%' },
+                    { val: 70, label: 'Min 70%' },
+                    { val: 100, label: '100% ON/OFF' },
                   ].map((opt) => (
-                    <button key={opt.val} type="button" onClick={() => applyCalibrationLive({ ...cal, minPwmPercent: opt.val })} className={choice(cal.minPwmPercent === opt.val)}>
+                    <button
+                      key={opt.val}
+                      type="button"
+                      onClick={() => applyCalibrationLive({ ...cal, minPwmPercent: opt.val })}
+                      className={`py-1.5 px-2 rounded-lg text-[11px] font-mono font-bold border transition cursor-pointer ${
+                        cal.minPwmPercent === opt.val
+                          ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                          : 'bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800'
+                      }`}
+                    >
                       {opt.label}
                     </button>
                   ))}
                 </div>
               </div>
 
-              <div className="flex flex-col gap-2">
-                <span className="text-sm font-semibold">Prova le ruote per un secondo, anche fuori turno</span>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {[
-                    { label: 'Solo sinistra', l: 100, r: 0 },
-                    { label: 'Solo destra', l: 0, r: 100 },
-                    { label: 'Avanti', l: 100, r: 100 },
-                    { label: 'Gira a destra', l: 85, r: -85 },
-                  ].map((t) => (
-                    <button key={t.label} type="button" onClick={() => triggerTest(t.label, t.l, t.r)} className={choice(false)}>
-                      {t.label}
-                    </button>
-                  ))}
+              {/* Direct Wheel Test Buttons */}
+              <div>
+                <span className="block text-[11px] font-semibold text-slate-400 mb-1.5">
+                  Test Rapido Ruote (impulso 0.9s senza prendere il turno):
+                </span>
+                <div className="grid grid-cols-4 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => triggerTest('Solo SX Avanti', 100, 0)}
+                    className="py-2 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Play className="w-3 h-3" />
+                    <span>Test SX</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => triggerTest('Solo DX Avanti', 0, 100)}
+                    className="py-2 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Play className="w-3 h-3" />
+                    <span>Test DX</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => triggerTest('Entrambi Avanti', 100, 100)}
+                    className="py-2 px-2 rounded-lg bg-emerald-950/60 hover:bg-emerald-900/70 border border-emerald-700/60 text-emerald-300 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Play className="w-3 h-3" />
+                    <span>Avanti</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => triggerTest('Gira Destra', 85, -85)}
+                    className="py-2 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-amber-300 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Play className="w-3 h-3" />
+                    <span>Gira DX</span>
+                  </button>
                 </div>
               </div>
-            </fieldset>
+            </div>
+
+            {/* Slot duration */}
+            <div>
+              <label className="flex items-center gap-1.5 text-xs font-bold text-slate-300 mb-2">
+                <Sliders className="w-3.5 h-3.5 text-cyan-400" />
+                Durata Slot di Guida (per ciascun visitatore):
+              </label>
+              <div className="grid grid-cols-4 gap-2">
+                {[20, 30, 45, 60].map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() => setSlotDuration(sec)}
+                    className={`py-2 rounded-xl text-xs font-mono font-bold border transition cursor-pointer ${
+                      slotDuration === sec
+                        ? 'bg-cyan-500 text-slate-950 border-cyan-400 shadow-md'
+                        : 'bg-slate-950 text-slate-300 border-slate-800 hover:bg-slate-800'
+                    }`}
+                  >
+                    {sec} sec
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Speed Limiter */}
+            <div>
+              <label className="flex items-center gap-1.5 text-xs font-bold text-slate-300 mb-2">
+                <Shield className="w-3.5 h-3.5 text-emerald-400" />
+                Limitatore Velocità Motori L298N (Sicurezza Open Day):
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {[
+                  { val: 40, label: '40% Molto Lenta' },
+                  { val: 55, label: '55% Consigliata' },
+                  { val: 75, label: '75% Standard' },
+                  { val: 100, label: '100% Massima' },
+                ].map((item) => (
+                  <button
+                    key={item.val}
+                    type="button"
+                    onClick={() => setSpeedLimit(item.val)}
+                    className={`py-2.5 px-2 rounded-xl text-xs font-bold border transition text-center cursor-pointer ${
+                      speedLimit === item.val
+                        ? 'bg-emerald-500 text-slate-950 border-emerald-400 shadow-md'
+                        : 'bg-slate-950 text-slate-300 border-slate-800 hover:bg-slate-800'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Network IPs */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-300 mb-1">
+                  IP Lampada (opzionale):
+                </label>
+                <input
+                  type="text"
+                  value={shellyIp}
+                  onChange={(e) => setShellyIp(e.target.value)}
+                  placeholder="Lascia vuoto per predefinito"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono text-sm focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-300 mb-1">
+                  IP Raspberry Pi Robot:
+                </label>
+                <input
+                  type="text"
+                  value={robotIp}
+                  onChange={(e) => setRobotIp(e.target.value)}
+                  placeholder="192.168.1.100"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono text-sm focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+            </div>
 
             {statusNotice && (
-              <p className="text-sm border-l-4 border-ink pl-3" role="status">
+              <div className="px-3 py-2 rounded-xl bg-slate-950 border border-cyan-500/30 text-xs font-mono text-cyan-300">
                 {statusNotice}
-              </p>
+              </div>
             )}
 
-            <button
-              type="button"
-              onClick={() => setIsUnlocked(false)}
-              className="self-start text-sm underline underline-offset-4 cursor-pointer"
-            >
-              Blocca di nuovo
-            </button>
+            {/* Save Button */}
+            <div className="flex items-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={handleSave}
+                className="flex-1 py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-bold text-sm tracking-wide transition shadow-lg shadow-cyan-500/20 active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2"
+              >
+                {saveSuccess ? (
+                  <>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-300" />
+                    <span>CONFIGURAZIONE SALVATA!</span>
+                  </>
+                ) : (
+                  <>
+                    <Settings className="w-4 h-4" />
+                    <span>APPLICA MODIFICHE</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onEmergencyStop();
+                  setStatusNotice('Arresto forzato inviato ai motori!');
+                }}
+                className="px-4 py-3 rounded-xl bg-rose-950/80 hover:bg-rose-900 border border-rose-700 text-rose-300 text-xs font-bold transition cursor-pointer flex items-center gap-1.5"
+                title="Ferma subito il robot"
+              >
+                <AlertTriangle className="w-4 h-4 text-rose-400" />
+                <span>STOP MOTORI</span>
+              </button>
+            </div>
+
+            <div className="pt-1 text-right">
+              <button
+                type="button"
+                onClick={() => setIsUnlocked(false)}
+                className="text-xs text-slate-400 hover:text-white underline cursor-pointer"
+              >
+                Riblocca interfaccia (Esci)
+              </button>
+            </div>
           </div>
         )}
       </div>
