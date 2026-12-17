@@ -1,7 +1,24 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Camera, Radio, Compass, BatteryCharging, Gauge, Maximize2 } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Camera, Radio, Compass, BatteryCharging, Gauge, Maximize2, RotateCw } from 'lucide-react';
 import type { RobotState } from '../types';
-import { startMjpegStream, type MjpegStatus } from '../services/mjpegStream';
+
+type StreamStatus = 'idle' | 'connecting' | 'live' | 'error';
+
+/**
+ * Identificativo di questa pagina, inviato al Pi con ogni richiesta video.
+ * Quando la pagina apre una nuova connessione (riconnessione), il Pi chiude
+ * quella vecchia con lo stesso identificativo: niente connessioni fantasma,
+ * anche se più tablet arrivano al Pi con lo stesso IP (router/NAT).
+ */
+const PAGE_STREAM_ID = Math.random().toString(36).slice(2, 10);
+
+/** Nuovo tentativo dopo un errore di caricamento del video. */
+const RETRY_DELAY_MS = 1500;
+/**
+ * Alcuni browser segnalano "load" a ogni fotogramma MJPEG: lì si può capire se
+ * lo stream si è fermato. Dove "load" arriva una volta sola il controllo resta spento.
+ */
+const STALL_TIMEOUT_MS = 6000;
 
 interface VideoHudProps {
   robotState: RobotState;
@@ -22,35 +39,81 @@ export const VideoHud: React.FC<VideoHudProps> = ({
   leftMotorSpeed,
   rightMotorSpeed,
 }) => {
-  const [streamStatus, setStreamStatus] = useState<MjpegStatus>('idle');
-  const [streamFps, setStreamFps] = useState(0);
+  const [streamStatus, setStreamStatus] = useState<StreamStatus>('idle');
+  const [attempt, setAttempt] = useState(0);
+  const [pageVisible, setPageVisible] = useState(() => !document.hidden);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const videoCanvasRef = useRef<HTMLCanvasElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const loadCountRef = useRef(0);
+  const lastLoadAtRef = useRef(0);
   const [heading, setHeading] = useState(142);
   const isLive = Boolean(camStreamUrl) && streamStatus === 'live';
-  const isReconnecting = Boolean(camStreamUrl) && (streamStatus === 'stalled' || streamStatus === 'error');
+  const isReconnecting = Boolean(camStreamUrl) && streamStatus === 'error';
 
-  // Stream MJPEG letto via fetch: chiusura esplicita della connessione, watchdog
-  // anti-blocco e riconnessione automatica (vedi services/mjpegStream.ts)
+  const reconnect = useCallback(() => setAttempt((n) => n + 1), []);
+
+  // Video con un semplice <img> MJPEG (funziona su tutti i tablet, Safari compreso).
+  // Lo src viene sempre svuotato prima di cambiarlo o di smontare l'immagine,
+  // così il browser chiude davvero la connessione precedente.
   useEffect(() => {
-    const canvas = videoCanvasRef.current;
-    if (!camStreamUrl || !canvas) {
+    const img = imgRef.current;
+    if (!img || !camStreamUrl || !pageVisible) {
       setStreamStatus('idle');
       return;
     }
-    const stop = startMjpegStream({
-      url: camStreamUrl,
-      canvas,
-      onStatus: setStreamStatus,
-      onFps: setStreamFps,
-    });
+    loadCountRef.current = 0;
+    lastLoadAtRef.current = 0;
+    setStreamStatus('connecting');
+    const sep = camStreamUrl.includes('?') ? '&' : '?';
+    img.src = `${camStreamUrl}${sep}cid=${PAGE_STREAM_ID}&n=${attempt}`;
+
+    const check = setInterval(() => {
+      if (img.naturalWidth > 0) setStreamStatus((s) => (s === 'connecting' ? 'live' : s));
+      // Watchdog solo dove "load" arriva a ogni fotogramma
+      if (loadCountRef.current >= 3 && performance.now() - lastLoadAtRef.current > STALL_TIMEOUT_MS) {
+        setAttempt((n) => n + 1);
+      }
+    }, 1000);
+
     return () => {
-      stop();
-      setStreamStatus('idle');
+      clearInterval(check);
+      img.removeAttribute('src');
+      img.src = '';
     };
-  }, [camStreamUrl]);
+  }, [camStreamUrl, attempt, pageVisible]);
+
+  // Dopo un errore si riprova da soli
+  useEffect(() => {
+    if (streamStatus !== 'error') return;
+    const timer = setTimeout(reconnect, RETRY_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [streamStatus, reconnect]);
+
+  // Tablet in standby: chiude lo stream e lascia la banda agli altri.
+  // Wi-Fi tornato: riconnessione immediata.
+  useEffect(() => {
+    const onVisibility = () => setPageVisible(!document.hidden);
+    window.addEventListener('online', reconnect);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('online', reconnect);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [reconnect]);
+
+  const handleImgLoad = () => {
+    loadCountRef.current += 1;
+    lastLoadAtRef.current = performance.now();
+    setStreamStatus('live');
+  };
+
+  const handleImgError = () => {
+    // Un errore dopo aver svuotato lo src non è un vero errore
+    if (!imgRef.current?.getAttribute('src')) return;
+    setStreamStatus('error');
+  };
 
   // Fallback interactive synthetic HUD canvas when hardware stream is waiting
   useEffect(() => {
@@ -183,11 +246,11 @@ export const VideoHud: React.FC<VideoHudProps> = ({
         height={540}
         className={`absolute inset-0 w-full h-full object-cover z-0 ${isLive ? 'invisible' : ''}`}
       />
-      <canvas
-        ref={videoCanvasRef}
-        width={960}
-        height={540}
-        aria-label="CSI Camera Live Feed"
+      <img
+        ref={imgRef}
+        alt="CSI Camera Live Feed"
+        onLoad={handleImgLoad}
+        onError={handleImgError}
         className={`absolute inset-0 w-full h-full object-cover z-0 ${isLive ? '' : 'invisible'}`}
       />
       {isReconnecting && (
@@ -209,7 +272,7 @@ export const VideoHud: React.FC<VideoHudProps> = ({
           <span className="font-bold text-white">CSI-CAM 0</span>
           <span className="text-slate-400">|</span>
           {isLive ? (
-            <span className="text-emerald-400 font-semibold">{streamFps} FPS</span>
+            <span className="text-emerald-400 font-semibold">LIVE</span>
           ) : (
             <span className="text-amber-400 font-semibold">{camStreamUrl ? 'NO SIGNAL' : 'OFFLINE'}</span>
           )}
@@ -248,6 +311,18 @@ export const VideoHud: React.FC<VideoHudProps> = ({
             <BatteryCharging className="w-4 h-4 text-emerald-400" />
             <span className="text-emerald-400 font-bold">{robotState.batteryPercent}%</span>
           </div>
+
+          {camStreamUrl && (
+            <button
+              type="button"
+              onClick={reconnect}
+              className="pointer-events-auto p-1.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700 transition"
+              title="Ricollega il video"
+              aria-label="Ricollega il video"
+            >
+              <RotateCw className="w-4 h-4" />
+            </button>
+          )}
 
           <button
             onClick={toggleFullscreen}

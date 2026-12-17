@@ -30,6 +30,7 @@ import logging
 import argparse
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
 
 # Gestione librerie GPIO (gpiozero preinstallata su Raspberry Pi OS Desktop)
 HAS_GPIO = False
@@ -343,14 +344,16 @@ stream_output = StreamingOutput()
 
 
 # ------------------------------------------------------------------------------
-# Registro client stream: evita le connessioni "fantasma" che saturano il Wi-Fi.
-# Quando un tablet ricarica la pagina o si riconnette, la vecchia connessione TCP
-# spesso resta aperta lato Pi (il tablet non manda mai FIN/RST): continuerebbe a
-# ricevere video finché il tablet non spegne il Wi-Fi. Qui ogni nuova connessione
-# dallo stesso IP chiude subito le più vecchie oltre il limite consentito.
+# Registro client stream: evita le connessioni "fantasma" senza mai togliere il
+# video a un altro tablet.
+# La WebUI aggiunge ?cid=<id della pagina> a ogni richiesta video: quando la stessa
+# pagina si ricollega, il Pi chiude subito la sua connessione precedente.
+# NON si usa l'indirizzo IP: dietro un router/NAT tutti i tablet arrivano al Pi con
+# lo stesso IP e si toglierebbero il video a vicenda.
+# Le connessioni morte (tablet in standby, fuori copertura) si chiudono da sole
+# grazie ai timeout qui sotto.
 # ------------------------------------------------------------------------------
-STREAM_MAX_PER_IP = 2        # 2 = permette una seconda scheda/finestra sullo stesso dispositivo
-STREAM_MAX_TOTAL = 12        # limite globale di sicurezza per il Pi 3B
+STREAM_MAX_TOTAL = 24             # oltre questo numero le NUOVE richieste ricevono 503 (le esistenti restano)
 STREAM_SNDBUF_BYTES = 64 * 1024   # buffer TCP piccolo: si scartano frame invece di accumulare secondi di ritardo
 STREAM_WRITE_TIMEOUT_S = 4.0      # client che non riceve nulla per 4s = connessione morta
 STREAM_TCP_USER_TIMEOUT_MS = 6000 # dati non confermati per 6s = peer sparito (tablet in standby / fuori copertura)
@@ -361,26 +364,18 @@ _TCP_USER_TIMEOUT = getattr(socket, "TCP_USER_TIMEOUT", 18)  # 18 = valore Linux
 class StreamClientRegistry:
     def __init__(self):
         self.lock = threading.Lock()
-        self.clients = []  # lista di dict {id, ip, sock, kicked}
-        self.next_id = 0
+        self.clients = []  # lista di dict {ip, cid, sock, kicked}
 
-    def register(self, ip, sock):
+    def register(self, ip, cid, sock):
+        """Registra un client; restituisce None se il limite totale è raggiunto."""
         to_kick = []
         with self.lock:
-            self.next_id += 1
-            client = {"id": self.next_id, "ip": ip, "sock": sock, "kicked": threading.Event()}
+            if len(self.clients) >= STREAM_MAX_TOTAL:
+                return None
+            if cid:
+                to_kick = [c for c in self.clients if c["cid"] == cid]
+            client = {"ip": ip, "cid": cid, "sock": sock, "kicked": threading.Event()}
             self.clients.append(client)
-            same_ip = [c for c in self.clients if c["ip"] == ip]
-            if len(same_ip) > STREAM_MAX_PER_IP:
-                to_kick.extend(same_ip[:len(same_ip) - STREAM_MAX_PER_IP])
-            overflow = len(self.clients) - STREAM_MAX_TOTAL
-            if overflow > 0:
-                for c in self.clients:
-                    if overflow <= 0:
-                        break
-                    if c is not client and c not in to_kick:
-                        to_kick.append(c)
-                        overflow -= 1
             total = len(self.clients)
         for c in to_kick:
             self._kick(c)
@@ -418,8 +413,9 @@ class MJPEGStreamHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
 
     def do_GET(self):
-        path = self.path.split('?', 1)[0]
+        path, _, query = self.path.partition('?')
         if path in ['/stream.mjpg', '/stream', '/']:
+            cid = (parse_qs(query).get('cid') or [''])[0][:64]
             sock = self.connection
             for level, opt, val in (
                 (socket.IPPROTO_TCP, socket.TCP_NODELAY, 1),
@@ -436,7 +432,13 @@ class MJPEGStreamHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
-            client = stream_registry.register(self.client_address[0], sock)
+            client = stream_registry.register(self.client_address[0], cid, sock)
+            if client is None:
+                logging.warning("Stream video: troppi client collegati, richiesta rifiutata (503)")
+                self.send_response(503)
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                return
             try:
                 self.send_response(200)
                 self.send_header('Age', '0')
